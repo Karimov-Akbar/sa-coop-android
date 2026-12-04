@@ -1,0 +1,146 @@
+# Builds the mod on every push to main. A tag like v0.3.5, or Run workflow by hand, also makes the whole APK the way
+# the test APKs were made: the game's APK of 2.11.311, AML and SkyGFX come from the draft release "ci-inputs"
+# (tools/ci_inputs.py), the skin packs, the animation packs and the skin voices from the PC repository (its tag of
+# the same name, or the ref given by hand), the signing key from the secret COOP_SIGNING_KEY (the testers' key: the
+# APK installs over theirs). The APK goes to the run's artifacts. A tag also publishes it as a release packed in 7z
+# with the text of .github/release-notes.md: a release file must be under 2 GiB, past that the 7z goes in volumes.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      pc_ref:
+        description: "The PC repository's tag or branch for the skin packs, animation packs and voices"
+        default: main
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Get the NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+          add-to-path: false
+
+      - name: Check the layers (Feature-Sliced Design)
+        run: python tools/fsd_check.py
+
+      - name: Build the mod
+        env:
+          ANDROID_NDK: ${{ steps.ndk.outputs.ndk-path }}
+          PYTHONUTF8: "1"
+        run: python tools/build.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SA-COOP-Android-mod
+          path: build/release/bin/
+
+      - name: Which APK
+        id: apk
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          PC_REF: ${{ inputs.pc_ref }}
+        shell: python
+        run: |
+          import os, re
+          tag = os.environ["GITHUB_REF_NAME"] if os.environ["GITHUB_REF"].startswith("refs/tags/v") else ""
+          text = open("src/common/config/version/Version.h", encoding="utf-8").read()
+          ver = tag[1:] if tag else re.search(r'COOP_VERSION_STR "([^"]+)"', text).group(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"ver={ver}\npc_ref={tag or os.environ.get('PC_REF') or 'main'}\n")
+              f.write(f"apk=SA-COOP Android {ver}.apk\n")
+
+      - name: Get the PC repository's packs and voices
+        if: steps.apk.outputs.ver != ''
+        uses: actions/checkout@v4
+        with:
+          repository: Karimov-Akbar/sa-coop
+          ref: ${{ steps.apk.outputs.pc_ref }}
+          path: pc
+          sparse-checkout: package/coop
+
+      - name: Make the skin voices for the phone
+        if: steps.apk.outputs.ver != ''
+        run: |
+          python -m pip install --quiet imageio-ffmpeg==0.8.2
+          $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          python tools/voices_mp3.py pc/package/coop/voices voices-mp3 $ff
+
+      - name: Get the game's APK, AML and SkyGFX
+        if: steps.apk.outputs.ver != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python tools/ci_inputs.py inputs
+
+      - name: Make the APK
+        if: steps.apk.outputs.ver != ''
+        env:
+          COOP_SIGNING_KEY: ${{ secrets.COOP_SIGNING_KEY }}
+          APK: ${{ steps.apk.outputs.apk }}
+        shell: python
+        run: |
+          import os, subprocess, sys
+          if not os.environ.get("COOP_SIGNING_KEY"):
+              sys.exit("no secret COOP_SIGNING_KEY")
+          key = os.path.join(os.environ["RUNNER_TEMP"], "coop.key.json")
+          with open(key, "w", encoding="utf-8") as f:
+              f.write(os.environ["COOP_SIGNING_KEY"])
+          os.makedirs("out", exist_ok=True)
+          try:
+              subprocess.run([sys.executable, "tools/android_patch.py", "inputs/game.apk", "out/" + os.environ["APK"],
+                              "--key", key, "--aml", "inputs/libAML.so", "--skygfx", "inputs/libSkyGFXMobile64.so",
+                              "--skinpacks", "pc/package/coop/skinpacks", "--animpacks", "pc/package/coop/packs",
+                              "--voices", "voices-mp3", "--mod", "build/release/bin/libcoop.so"], check=True)
+          finally:
+              os.remove(key)
+          os.remove("inputs/game.apk")
+
+      - uses: actions/upload-artifact@v4
+        if: steps.apk.outputs.ver != ''
+        with:
+          name: SA-COOP-Android-${{ steps.apk.outputs.ver }}-apk
+          path: out/
+          compression-level: 0
+
+      - name: Pack the APK for the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          APK: ${{ steps.apk.outputs.apk }}
+          VER: ${{ steps.apk.outputs.ver }}
+        shell: python
+        run: |
+          import os, shutil, subprocess
+          seven = shutil.which("7z") or r"C:\Program Files\7-Zip\7z.exe"
+          os.makedirs("dist", exist_ok=True)
+          arc = os.path.abspath(f"dist/SA-COOP-Android-{os.environ['VER']}.7z")
+          pack = [seven, "a", "-t7z", "-mx=7", "-mmt=on", "-bsp0", "-bso0", arc, os.environ["APK"]]
+          subprocess.run(pack, cwd="out", check=True)
+          if os.path.getsize(arc) >= (2 << 30) - (16 << 20):
+              os.remove(arc)
+              subprocess.run(pack[:-2] + ["-v1900m", arc, os.environ["APK"]], cwd="out", check=True)
+          for n in sorted(os.listdir("dist")):
+              print(n, os.path.getsize(os.path.join("dist", n)), "bytes")
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: SA:COOP Android ${{ github.ref_name }}
+          files: dist/*
+          body_path: .github/release-notes.md
