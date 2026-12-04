@@ -3,6 +3,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Karimov-Akbar/sa-coop-android/releases/latest"><img src="https://img.shields.io/github/v/release/Karimov-Akbar/sa-coop-android" alt="Release"></a>
+  <a href="https://github.com/Karimov-Akbar/sa-coop-android/releases"><img src="https://img.shields.io/github/downloads/Karimov-Akbar/sa-coop-android/total" alt="Downloads"></a>
+  <a href="https://github.com/Karimov-Akbar/sa-coop-android/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Karimov-Akbar/sa-coop-android/build.yml?branch=main" alt="Build"></a>
   <img src="https://img.shields.io/badge/GTA_San_Andreas-Android_2.11.311-orange" alt="GTA San Andreas for Android 2.11.311">
   <img src="https://img.shields.io/badge/Android-9%2B%2C_arm64-3DDC84?logo=android&logoColor=white" alt="Android 9 or newer, arm64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
@@ -178,22 +181,24 @@ game's pause menu does not stop the world.
 
 ## Installation
 
-You need GTA San Andreas for Android version 2.11.311 for a 64-bit phone (arm64-v8a) with Android 9 or newer, as one
-APK file. The repository contains no game files: the mod goes into your APK.
+You need a 64-bit phone (arm64-v8a) with Android 9 or newer.
 
-1. Build the mod and make the APK as described in "Building from source". `tools/android_patch.py` puts AML, a small
-   loader and SA:COOP with the skin packs, the animation packs, the skin voices and SkyGFX into it, gives it the
-   SA:COOP icon and signs it with your key.
-2. Copy your saves, the `GTASAsf*.b` files from `Android/data/com.rockstargames.gtasa/files`. The new APK is signed
-   with another key and does not install over the game, and removing the game removes that folder.
-3. Remove the game, install the new APK and put the saves back.
+1. Download `SA-COOP-Android-<version>.7z` from the [latest release](https://github.com/Karimov-Akbar/sa-coop-android/releases/latest) and unpack it with
+   ZArchiver or 7-Zip. If the archive comes in several parts, download all of them and open the first one. Inside is
+   one APK: GTA San Andreas for Android 2.11.311 with SA:COOP, the skin packs, the animation packs, the skin voices
+   and SkyGFX.
+2. If the game is already installed, copy your saves, the `GTASAsf*.b` files from
+   `Android/data/com.rockstargames.gtasa/files`. The APK is signed with another key and does not install over the
+   game, and removing the game removes that folder.
+3. Remove the game, install the APK and put the saves back.
 4. Start the game. The SA:COOP tile in the main menu opens the mod's window, and in the game it is the SA:COOP button
    at the top. Enter your nickname.
 
 <p align="center"><img src="docs/images/menu.jpg" alt="The game's main menu on the phone with the SA:COOP tile"></p>
 
-An APK signed with the same key installs over the old one, and the saves and settings stay. All players need the
-same version, on phones and on PCs: different versions of the mod do not connect to each other.
+A newer SA:COOP APK installs over the old one, and the saves and settings stay. All players need the same version,
+on phones and on PCs: different versions of the mod do not connect to each other. To make the APK from your own copy
+of the game, see "Building from source".
 
 ## How to play
 
@@ -286,6 +291,9 @@ The patcher checks that the APK's `libGame.so` is the one of 2.11.311 and change
 bytes): nothing else of the game's code changes. The key file is made on first use. Keep it: a phone installs an
 update of the game only when it is signed with the same key. Next to each library the build leaves a copy with
 symbols (`*.so.dbg`) for reading crash addresses.
+
+GitHub Actions builds the mod on every push. A version tag also makes the APK of the release
+(`.github/workflows/build.yml`).
 
 ## Project layout
 
