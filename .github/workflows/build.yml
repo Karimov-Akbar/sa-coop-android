@@ -24,7 +24,16 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      # The repository is SHA-256 (it was made so on GitHub), and actions/checkout makes a SHA-1 one that cannot take
+      # its commits (04.12.2026: "couldn't find remote ref"): fetched by hand. The PC repository is SHA-1, as usual.
+      - name: Get the sources
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%h %s'
 
       - uses: actions/setup-python@v5
         with:
