@@ -1,0 +1,74 @@
+name: Ошибка или предложение
+description: Сообщить об ошибке, вылете игры на телефоне или предложить идею
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Что случилось
+      options:
+        - Ошибка
+        - Вылет игры
+        - Предложение
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание
+      description: Что произошло и чего вы ждали. Если это предложение, опишите, что хотелось бы видеть в моде.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как повторить
+      description: Что делали перед ошибкой. Если она повторяется, напишите шаги.
+      placeholder: |
+        1. Хост на ПК создал сервер из сохранения.
+        2. Телефон подключился по коду.
+        3. Хост встал в маркер миссии, и у телефона завис экран.
+  - type: dropdown
+    id: who
+    attributes:
+      label: У кого
+      options:
+        - У хоста
+        - У напарника
+        - У всех
+  - type: dropdown
+    id: host
+    attributes:
+      label: Кто хост
+      options:
+        - Телефон
+        - ПК
+  - type: input
+    id: phone
+    attributes:
+      label: Телефон
+      description: Модель телефона и версия Android.
+      placeholder: Samsung Galaxy A52, Android 14
+  - type: input
+    id: version
+    attributes:
+      label: Версия мода
+      description: Она написана в окне SA:COOP справа вверху.
+      placeholder: 0.3.5
+  - type: dropdown
+    id: skygfx
+    attributes:
+      label: SkyGFX
+      description: Кнопка «SkyGFX» внизу окна SA:COOP в главном меню.
+      options:
+        - Включён
+        - Выключен
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи
+      description: >-
+        Перетащите сюда файлы из `Android/data/com.rockstargames.gtasa/files` телефона, на котором случилась ошибка:
+        `coop/coop.log`, `coop/coop.old.log`, `coop/coop.old2.log`, `coop/coop.old3.log` и `sacoop-loader.log`. Если
+        игра вылетела, запустите её ещё раз и дойдите до главного меню: тогда в новом `coop.log` будет написано, где она
+        упала. Если есть `aml_crashlog.txt`, приложите и его. Если играл ПК, нужен его `coop\coop.log`, а если не
+        получается подключиться, то `coop\server-data\server.log` хоста. Файлы увидят все, кто откроет эту страницу.

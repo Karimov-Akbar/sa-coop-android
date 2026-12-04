@@ -255,8 +255,8 @@ Android останавливает игру, если её свернуть ил
 
 ## Ошибки и предложения
 
-Об ошибках, вылетах и идеях пишите в [Issues SA:COOP](https://github.com/Karimov-Akbar/sa-coop/issues/new/choose) или в
-[телеграм-группу](https://t.me/sacoop_forum). Напишите, что играете на телефоне.
+Об ошибках, вылетах и идеях пишите в [Issues](https://github.com/Karimov-Akbar/sa-coop-android/issues/new/choose) или в
+[телеграм-группу](https://t.me/sacoop_forum). В телеграм-группе напишите, что играете на телефоне.
 
 Приложите логи телефона из `Android/data/com.rockstargames.gtasa/files`: `coop/coop.log`, `coop/coop.old.log`,
 `coop/coop.old2.log` и `coop/coop.old3.log` (телефон хранит четыре последних запуска), `sacoop-loader.log` и

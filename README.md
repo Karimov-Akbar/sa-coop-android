@@ -264,8 +264,8 @@ world again. `[skygfx] enabled = 0` turns SkyGFX off.
 
 ## Bugs and ideas
 
-Report bugs, crashes and ideas in the [SA:COOP issues](https://github.com/Karimov-Akbar/sa-coop/issues/new/choose) or
-in the [Telegram group](https://t.me/sacoop_forum). Say that you play on a phone.
+Report bugs, crashes and ideas in the [issues](https://github.com/Karimov-Akbar/sa-coop-android/issues/new/choose)
+or in the [Telegram group](https://t.me/sacoop_forum). In the Telegram group, say that you play on a phone.
 
 Attach the phone's logs from `Android/data/com.rockstargames.gtasa/files`: `coop/coop.log`, `coop/coop.old.log`,
 `coop/coop.old2.log` and `coop/coop.old3.log` (the phone keeps the last four runs), `sacoop-loader.log` and
