@@ -1,0 +1,9 @@
+# build output
+/build/
+__pycache__/
+*.pyc
+
+# the signing key of the patched APKs and the game's own files: never in the repository
+*.key.json
+*.apk
+*.jks
