@@ -183,10 +183,10 @@ game's pause menu does not stop the world.
 
 You need a 64-bit phone (arm64-v8a) with Android 9 or newer.
 
-1. Download `SA-COOP-Android-<version>.7z` from the [latest release](https://github.com/Karimov-Akbar/sa-coop-android/releases/latest) and unpack it with
-   ZArchiver or 7-Zip. If the archive comes in several parts, download all of them and open the first one. Inside is
-   one APK: GTA San Andreas for Android 2.11.311 with SA:COOP, the skin packs, the animation packs, the skin voices
-   and SkyGFX.
+1. Download `SA-COOP-Android-<version>.zip` from the [latest release](https://github.com/Karimov-Akbar/sa-coop-android/releases/latest) and unpack it with
+   the phone's file manager or ZArchiver. Inside is one APK: GTA San Andreas for Android 2.11.311 with SA:COOP, the
+   skin packs, the animation packs, the skin voices and SkyGFX. If unpacking stops with an error, the archive did not
+   download whole: download it again, best without a VPN or a download accelerator.
 2. If the game is already installed, copy your saves, the `GTASAsf*.b` files from
    `Android/data/com.rockstargames.gtasa/files`. The APK is signed with another key and does not install over the
    game, and removing the game removes that folder.

@@ -2,8 +2,8 @@
 # the test APKs were made: the game's APK of 2.11.311, AML and SkyGFX come from the draft release "ci-inputs"
 # (tools/ci_inputs.py), the skin packs, the animation packs and the skin voices from the PC repository (its tag of
 # the same name, or the ref given by hand), the signing key from the secret COOP_SIGNING_KEY (the testers' key: the
-# APK installs over theirs). The APK goes to the run's artifacts. A tag also publishes it as a release packed in 7z
-# with the text of .github/release-notes.md: a release file must be under 2 GiB, past that the 7z goes in volumes.
+# APK installs over theirs). The APK goes to the run's artifacts. A tag also publishes it as a release packed in zip
+# with the text of .github/release-notes.md: a release file must be under 2 GiB, past that the zip goes in volumes.
 name: build
 
 on:
@@ -137,10 +137,10 @@ jobs:
           import os, shutil, subprocess
           seven = shutil.which("7z") or r"C:\Program Files\7-Zip\7z.exe"
           os.makedirs("dist", exist_ok=True)
-          arc = os.path.abspath(f"dist/SA-COOP-Android-{os.environ['VER']}.7z")
-          # 05.12.2026: ZArchiver on phones stopped with "data error" in an archive 7-Zip found whole (-mx=7: a 128 MB
-          # dictionary, many threads). A 32 MB one in one stream asks the phone far less (a guess at the cause)
-          pack = [seven, "a", "-t7z", "-mx=7", "-md=32m", "-mmt=2", "-bsp0", "-bso0", arc, os.environ["APK"]]
+          arc = os.path.abspath(f"dist/SA-COOP-Android-{os.environ['VER']}.zip")
+          # 05.12.2026: players' "data error" came from copies broken on the way (the LibertyCity bot's copy had zero
+          # holes, the release file was whole). A plain Deflate zip opens in the phone's own file manager too
+          pack = [seven, "a", "-tzip", "-mx=9", "-mm=Deflate", "-bsp0", "-bso0", arc, os.environ["APK"]]
           subprocess.run(pack, cwd="out", check=True)
           if os.path.getsize(arc) >= (2 << 30) - (16 << 20):
               os.remove(arc)

@@ -11,7 +11,8 @@
 ## Установка
 
 - Нужен 64-битный телефон с Android 9 или новее.
-- Скачайте архив `SA-COOP-Android-0.3.5.7z` и распакуйте его в ZArchiver или 7-Zip. Если архив из нескольких частей, скачайте все и откройте первую. Внутри `SA-COOP Android 0.3.5.apk`.
+- Скачайте архив `SA-COOP-Android-0.3.5.zip` и распакуйте его файловым менеджером телефона или ZArchiver. Внутри `SA-COOP Android 0.3.5.apk`.
+- Если распаковка остановилась с ошибкой, архив скачался не целиком. Удалите его и скачайте заново, лучше без VPN и ускорителей загрузки.
 - Если игра уже стоит, скопируйте сохранения: файлы `GTASAsf*.b` из `Android/data/com.rockstargames.gtasa/files`. Удалите игру, установите APK и верните сохранения.
 - Тестовый APK SA:COOP обновляется этим поверх, сохранения остаются.
 - Версия 0.3.5 играет с SA:COOP 0.3.5 для ПК. С 0.3.4 и старше не соединяется.
@@ -31,7 +32,8 @@ The port of SA:COOP to GTA San Andreas for Android. Phones play together with co
 ### Installation
 
 - You need a 64-bit phone with Android 9 or newer.
-- Download `SA-COOP-Android-0.3.5.7z` and unpack it with ZArchiver or 7-Zip. If the archive comes in several parts, download all of them and open the first one. Inside is `SA-COOP Android 0.3.5.apk`.
+- Download `SA-COOP-Android-0.3.5.zip` and unpack it with the phone's file manager or ZArchiver. Inside is `SA-COOP Android 0.3.5.apk`.
+- If unpacking stops with an error, the archive did not download whole. Delete it and download it again, best without a VPN or a download accelerator.
 - If the game is already installed, copy your saves, the `GTASAsf*.b` files from `Android/data/com.rockstargames.gtasa/files`. Remove the game, install the APK and put the saves back.
 - A test APK of SA:COOP updates over to this one, and the saves stay.
 - Version 0.3.5 plays with SA:COOP 0.3.5 for the PC. It does not connect to 0.3.4 or older.
