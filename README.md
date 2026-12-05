@@ -22,6 +22,8 @@ any mix. One player is the host: the game runs on their save, and they start the
 or a PC. The others connect to them and play in the same world as characters of their own, with their own money,
 skills and look.
 
+The mod's website: [karimov-akbar.github.io/sa-coop-landing](https://karimov-akbar.github.io/sa-coop-landing/).
+
 ![The same moment on the host's PC and on a partner's phone: the players walk to Big Smoke's car on Grove Street](docs/images/hero.jpg)
 
 ## What the mod does
