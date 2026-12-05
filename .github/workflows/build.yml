@@ -138,7 +138,9 @@ jobs:
           seven = shutil.which("7z") or r"C:\Program Files\7-Zip\7z.exe"
           os.makedirs("dist", exist_ok=True)
           arc = os.path.abspath(f"dist/SA-COOP-Android-{os.environ['VER']}.7z")
-          pack = [seven, "a", "-t7z", "-mx=7", "-mmt=on", "-bsp0", "-bso0", arc, os.environ["APK"]]
+          # 05.12.2026: ZArchiver on phones stopped with "data error" in an archive 7-Zip found whole (-mx=7: a 128 MB
+          # dictionary, many threads). A 32 MB one in one stream asks the phone far less (a guess at the cause)
+          pack = [seven, "a", "-t7z", "-mx=7", "-md=32m", "-mmt=2", "-bsp0", "-bso0", arc, os.environ["APK"]]
           subprocess.run(pack, cwd="out", check=True)
           if os.path.getsize(arc) >= (2 << 30) - (16 << 20):
               os.remove(arc)

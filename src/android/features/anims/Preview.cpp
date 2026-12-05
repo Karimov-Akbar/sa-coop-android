@@ -165,6 +165,8 @@ struct Fns {
     void* (*atomicClone)(void*);
     void* (*atomicSetFrame)(void*, void*);
     int (*atomicDestroy)(void*);
+    void (*infoAddRef)(void*);     // CBaseModelInfo::AddRef: the model and its txd stay while a copy of it is drawn
+    void (*infoRemoveRef)(void*);
 };
 Fns G{};
 bool g_ready = false;
@@ -197,6 +199,7 @@ struct Body {
     void* clump = nullptr;
     void* hier = nullptr;  // its own RpHAnimHierarchy
     void* from = nullptr;  // the clump it is a copy of
+    void* info = nullptr;  // the model info of that clump, referenced until the copy goes
     std::string playing;   // "block/anim" it plays, empty: standing
     void* anim = nullptr;  // that animation's hierarchy, blended on it
     bool shoulders = false;  // the skeleton has the bones CPed::ShoulderBoneRotation turns
@@ -351,15 +354,17 @@ void Stand(void* clump, float delta) {
 void FreeBody(Body& b) {
     if (void* c = b.clump) {
         if (void* data = Field<void*>(c, *G.clumpOffset)) Field<Vec*>(data, 0x18) = nullptr;  // the shift is the next body's
-        Bury([c] {
+        Bury([c, info = b.info] {
             G.forAllAtomics(c, G.removeAnimFromSkin, nullptr);  // the animation made for it
             G.clumpDestroy(c);                                  // its blending data and their blocks' references
+            if (info) G.infoRemoveRef(info);
         });
     }
     b = Body{};
 }
 
-bool MakeBody(Body& b, void* src) {  // a copy of that clump: a ped's, or a model's (the skins' window)
+// a copy of that clump: a ped's, or a model's (the skins' window, `info` its model's info)
+bool MakeBody(Body& b, void* src, void* info = nullptr) {
     if (!src || Field<uint8_t>(src, 0) != 2) return false;  // rpCLUMP
     if (b.from == src && b.clump) return true;
     FreeBody(b);
@@ -383,6 +388,12 @@ bool MakeBody(Body& b, void* src) {  // a copy of that clump: a ped's, or a mode
     // weights and a sitting CJ sank twice as deep (the PC's 03.11)
     if (void* data = Field<void*>(c, *G.clumpOffset)) Field<Vec*>(data, 0x18) = &b.shift;
     b.clump = c, b.hier = h, b.from = src;
+    // 05.12.2026: a phone crashed in the render queue's draw after quick taps through the skins' window. A model the
+    // game had loaded for its own peds has no reference of ours, and the streaming lets it and its txd go once its peds
+    // are gone (CStreaming::RemoveLeastUsedModel takes those of no references) while the copy still draws. Referenced as
+    // the game's entities reference theirs (a guess at the crash, not seen happen); an own skin's stays loaded too
+    // (skin::Tick lets go only those of its own reference alone)
+    if (info) G.infoAddRef(info), b.info = info;
     // turned as the game turns CJ's only on a skin rigged as his (on another skin the turn pulled the chest up)
     b.shoulders = anim::ShoulderHelpers(c);
     Stand(c, 1000.0f);
@@ -1070,7 +1081,7 @@ void Draw() {
         if (g_heldModel != g_model) LetModelGo(), g_heldModel = g_model;
         src = ModelClump(g_model);
     }
-    if (!me || !src || !MakeCamera() || !MakeBody(g_body[0], src)) return;
+    if (!me || !src || !MakeCamera() || !MakeBody(g_body[0], src, g_model >= 0 ? G.infos[g_model] : nullptr)) return;
     G.setFar(g_cam, 40.0f);  // a vehicle's took it farther
     // taken when the picture is framed anew (the camera jumps then anyway), and again once our player is far from it
     Vec here = PosOf(me);
@@ -1274,6 +1285,7 @@ void InstallPreview() {
               Get(G.im3dRenderIndexed, "_Z28RwIm3DRenderIndexedPrimitive15RwPrimitiveTypePti") &&
               Get(G.im3dEnd, "_Z9RwIm3DEndv") && Get(G.infos, "_ZN10CModelInfo16ms_modelInfoPtrsE") &&
               Get(G.atomicClone, "_Z13RpAtomicCloneP8RpAtomic") && Get(G.atomicSetFrame, "_Z16RpAtomicSetFrameP8RpAtomicP7RwFrame") &&
+              Get(G.infoAddRef, "_ZN14CBaseModelInfo6AddRefEv") && Get(G.infoRemoveRef, "_ZN14CBaseModelInfo9RemoveRefEv") &&
               Get(G.atomicDestroy, "_Z15RpAtomicDestroyP8RpAtomic");
     g_carReady = Get(C.createInstance, "_ZN17CVehicleModelInfo14CreateInstanceEv") && Get(C.setColour, "_ZN17CVehicleModelInfo16SetVehicleColourEhhhh") &&
                  Get(C.setEditable, "_ZN17CVehicleModelInfo20SetEditableMaterialsEP7RpClump") &&

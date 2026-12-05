@@ -574,7 +574,7 @@ int StandardModel(const std::string& key) {
 }
 
 // The window lets the skin shown before go in the HUD's draw, after the preview had drawn it in that frame, and the
-// game's render queue applies its commands later: the skin's textures go three frames on, if nothing wears or shows it
+// game's render queue applies its commands later: the skin's textures go four frames on, if nothing wears or shows it
 // then (25.11: a heap header corrupted after quick changes of skins, a guess, not seen happen)
 std::string g_keep, g_keep2;
 bool g_dropAsked = false;
@@ -582,7 +582,8 @@ uint64_t g_frame = 0, g_dropAt = 0;
 
 void LetUnusedGo(const std::string& keep, const std::string& keep2) {
     g_keep = keep, g_keep2 = keep2;
-    g_dropAsked = true, g_dropAt = g_frame + 3;
+    // a tick after the preview's copy goes (its graves: three ticks, dug after this Tick), the model's reference with it
+    g_dropAsked = true, g_dropAt = g_frame + 4;
 }
 
 void Tick() {

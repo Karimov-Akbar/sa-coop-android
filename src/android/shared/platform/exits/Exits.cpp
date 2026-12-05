@@ -1,5 +1,6 @@
 #include "shared/platform/exits/Exits.h"
 
+#include <android/api-level.h>
 #include <jni.h>
 #include <mod/amlmod.h>
 
@@ -106,6 +107,9 @@ std::vector<uint8_t> ReadStream(JNIEnv* env, jobject stream, size_t most) {
 // without the app's context yet
 std::vector<Exit> ReadExits(int most) {
     std::vector<Exit> out;
+    // 05.12.2026: Android 9 aborted the game in the first frame: the missing ApplicationExitInfo left a
+    // ClassNotFoundException pending, and ART aborts on the next FindClass with one pending
+    if (android_get_device_api_level() < 30) return out;
     JNIEnv* env = Env();
     jobject ctx = env ? aml->GetAppContextObject() : nullptr;
     if (!ctx || env->PushLocalFrame(32) != JNI_OK) return out;
@@ -113,8 +117,13 @@ std::vector<Exit> ReadExits(int most) {
         if (env->ExceptionCheck()) env->ExceptionClear(), fail = true;
         return fail;
     };
-    jclass ctxCls = env->FindClass("android/content/Context"), amCls = env->FindClass("android/app/ActivityManager");
-    jclass infoCls = env->FindClass("android/app/ApplicationExitInfo"), listCls = env->FindClass("java/util/List");
+    auto find = [env](const char* name) {  // no JNI call may follow a pending exception
+        jclass c = env->FindClass(name);
+        if (env->ExceptionCheck()) env->ExceptionClear(), c = nullptr;
+        return c;
+    };
+    jclass ctxCls = find("android/content/Context"), amCls = find("android/app/ActivityManager");
+    jclass infoCls = find("android/app/ApplicationExitInfo"), listCls = find("java/util/List");
     if (bad(!ctxCls || !amCls || !infoCls || !listCls)) {  // before Android 11: no such record
         env->PopLocalFrame(nullptr);
         return out;
