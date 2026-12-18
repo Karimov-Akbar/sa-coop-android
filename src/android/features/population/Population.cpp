@@ -171,7 +171,7 @@ void UpdateSuppression() {
         float limit = g_suppress || g_covered ? kShareRadiusOff : kShareRadius;
         void* ownToy = g_players ? Field<void*>(g_players, 0xE0) : nullptr;
         CVector ours = Pos(ownToy ? ownToy : me);
-        int8_t myArea = Field<int8_t>(me, kArea);
+        int8_t myArea = game::PlayerArea(me);
         auto covers = [&](uint8_t id, float& x, float& y) {
             float z;
             int8_t area;

@@ -142,7 +142,9 @@ Cmd& Cmd::F(float v) {
 }
 
 Cmd& Cmd::S(const char* text) {
-    size_t n = strnlen(text, 63);
+    // CRunningScript::ReadTextLabelFromScript (REA 0x410004) copies such a string's whole length into the handler's
+    // buffer, whatever its size: 23 letters, as on the PC (09.12, the security check), fit the handlers' 24 bytes
+    size_t n = strnlen(text, 23);
     uint8_t t[2] = {0x0E, (uint8_t)n};  // CRunningScript::ReadTextLabelFromScript reads its length, then its letters
     Put(t, 2);
     Put(text, n);

@@ -2,10 +2,14 @@
 
 #include <mod/amlmod.h>
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -18,11 +22,15 @@
 #include "features/contest/Contest.h"
 #include "features/driveby/DriveBy.h"
 #include "features/host/Host.h"
+#include "features/lobby/Lobby.h"
+#include "common/lib/ini/Ini.h"
+#include "common/lib/log/Log.h"
 #include "features/gunner/Gunner.h"
 #include "features/joint-jobs/JointJobs.h"
 #include "features/mission-objects/MissionObjects.h"
 #include "features/rc-toys/RcToys.h"
 #include "features/pool/Pool.h"
+#include "features/quit/Quit.h"
 #include "features/host-commands/HostCommands.h"
 #include "features/host-scenes/HostScenes.h"
 #include "features/mission-wait/MissionWait.h"
@@ -37,6 +45,7 @@
 #include "shared/game/Saves.h"
 #include "shared/lang/Lang.h"
 #include "shared/net/Session.h"
+#include "shared/platform/intents/Intents.h"
 #include "shared/ui/Dialogs.h"
 #include "shared/ui/Icons.h"
 #include "shared/ui/Ui.h"
@@ -66,6 +75,8 @@ int g_failTab = 0;                    // the tab whose join or server the sessio
 // the host's story comes into it). -2 none asked, -1 a new game, else that slot.
 std::vector<game::saves::Slot> g_saves;
 int g_saveIndex = 0;
+bool g_gamesPage = false;  // the join tab's «Открытые игры» (the PC's F9 page)
+bool g_lastSaved = false;  // this session's game kept as the one to come back to
 int g_startAfterHost = -2;
 bool g_startAfterJoin = false;
 // when the button was last drawn: a touch there opens the window only while it is in sight (on a loading screen or the
@@ -74,6 +85,8 @@ std::atomic<uint64_t> g_buttonDrawnMs{0};
 bool g_inMenu = false;  // this frame's window is over the game's main menu
 std::string g_note;     // why a gift failed, under the players a while (the PC's F2 note): the chat is behind the window
 uint64_t g_noteUntil = 0;
+uint8_t g_mixerFor = 0xFF;  // the player whose voice strip is open under its row, one at a time
+bool g_mixerHeld = false;   // its slider under a finger last frame: coop.ini is written once the finger lifts
 std::string g_nick, g_addr, g_port, g_password, g_error;
 uint64_t g_copiedMs = 0;
 
@@ -138,7 +151,7 @@ void PillButton(float x0, float y0, float x1, float y1, const std::string& label
     float size = 0.032f;
     ui::Text((x0 + x1) * 0.5f, y0 + (y1 - y0 - ui::LineHeight(size)) * 0.5f, label, size, text, CENTER);
 }
-enum : int { ACT_NONE = 0, ACT_ACTION = 1, ACT_OFF = 2, ACT_PUT = 3, ACT_WATCH = 4, ACT_BOARD = 5, ACT_PASSENGER = 6 };  // ACT_WATCH: against a
+enum : int { ACT_NONE = 0, ACT_ACTION = 1, ACT_OFF = 2, ACT_PUT = 3, ACT_WATCH = 4, ACT_BOARD = 5, ACT_PASSENGER = 6, ACT_START = 7 };  // ACT_WATCH: against a
 // cutscene skip; ACT_BOARD: on a vehicle with no seat for us (features/aboard)
 enum : int { THROW_NONE = 0, THROW_HOLD = 1, THROW_TAP = 2, THROW_MAGNET = 3, THROW_VIEW = 4, THROW_DRIVEBY = 5 };  // DRIVEBY: a tap or a hold  // the train's box (held), the courier's
 // package (a tap), our RC Goblin's magnet over the host's war table (a tap)
@@ -218,6 +231,39 @@ void AskMoney(uint8_t to) {
     });
 }
 
+// The voice mixer of one player, the PC's as well (17.12): a strip under its row as wide as the window, its nickname and
+// its talk mark, a slider 0-200% by 5% that changes what plays while the finger moves it (its box taller than the strip,
+// for a finger), the number, «Без звука» (the volume kept), «100%» back to as the others, «Готово» (the window's own
+// «Закрыть» stands under it: two of one name were easily mixed up, the PC's 17.12).
+void VoiceStrip(uint8_t id, float cx, float cy, float cw, float h, float s) {
+    ui::Rect(cx, cy, cx + cw, cy + h, 0xFF10161D);
+    float size = 0.034f, ty = cy + (h - ui::LineHeight(size)) * 0.5f, nx = cx + 20 * s, nameEnd = cx + cw * 0.15f;
+    if (voice::Speaking(id)) nx += ui::TalkMark(nx, ty, size, 0xFFFFDC50);
+    ui::Text(nx, ty, Fit(net::Net().PeerName(id), nameEnd - nx, size), size, kText);
+    bool muted = voice::Muted(id);
+    float value = (float)voice::Volume(id), sx = nameEnd + 16 * s, sw = cw * 0.39f;
+    bool held = Slider(sx, cy - 16 * s, sw, h + 32 * s, value, 0.0f, 200.0f, 5.0f, muted, 100.0f);  // a line at 100%
+    if (held) {
+        if (muted) voice::SetMuted(id, false), muted = false;  // moved: heard again at its new volume
+        voice::SetVolume(id, (int)value);
+    }
+    if (g_mixerHeld && !held) voice::SaveVolumes();
+    g_mixerHeld = held;
+    float bx = sx + sw + 24 * s, big = 0.045f;
+    ui::Text(bx, cy + (h - ui::LineHeight(big)) * 0.5f, Format("%d%%", voice::Volume(id)), big, muted ? kSaSlate : 0xFFFFFFFF);
+    bx += cw * 0.09f;
+    float bh = h * 0.86f, by = cy + (h - bh) * 0.5f;
+    if (Item(bx, by, cw * 0.14f, bh, TR("Без звука", "Mute"), true, muted, 0.032f)) voice::SetMuted(id, !muted);
+    bx += cw * 0.14f;
+    if (Item(bx, by, cw * 0.09f, bh, "100%", true, false, 0.032f)) {
+        voice::SetVolume(id, 100);
+        if (muted) voice::SetMuted(id, false);
+        else voice::SaveVolumes();
+    }
+    bx += cw * 0.09f;
+    if (Item(bx, by, cx + cw - bx, bh, TR("Готово", "Done"), true, false, 0.032f)) g_mixerFor = 0xFF;
+}
+
 // the PC's F2 weapon button: which weapon of ours, then how many of its rounds
 void AskGun(uint8_t to) {
     std::vector<weapongift::Owned> guns = weapongift::Ours();
@@ -259,7 +305,204 @@ void Show(bool on) {
         g_saveIndex = std::clamp(g_saveIndex, 0, (int)g_saves.size() - 1);
     }
     g_visible = on;
+    if (!on) {
+        g_gamesPage = false;
+        if (g_mixerHeld) voice::SaveVolumes(), g_mixerHeld = false;
+        g_mixerFor = 0xFF;
+    }
     SetCapture(on);
+}
+
+// The launcher's choice (src/android-launcher, 12.12): launch.ini in the mod's folder, read once at the title's menu and
+// deleted. host: the save picked there (slot 1-8 as the menu numbers them, -1 a new game; none given: the newest own one,
+// a new game without any), join: the code and password typed or answered there, an empty code for a game nearby.
+void FromLauncher(bool inMenu) {
+    static bool done = false;
+    if (done || !inMenu) return;
+    done = true;
+    auto& cfg = Cfg();
+    // the launcher may have changed coop.ini after the mod read it (the game's library can load under the launcher)
+    cfg.Load(cfg.dir);
+    std::string path = cfg.dir + "/launch.ini";
+    Ini ini;
+    if (!ini.Load(Utf8ToWide(path))) return;
+    std::remove(path.c_str());
+    std::string mode = ToLower(Trim(ini.Get("launch", "mode", "")));
+    LOGI("Launcher: %s", mode.c_str());
+    if (mode == "join") {
+        std::string code = Trim(ini.Get("launch", "code", ""));
+        if (code.size() > 64) return;
+        cfg.host = code;
+        cfg.password = ini.Get("launch", "password", cfg.password);
+        cfg.Save();
+        g_tab = 0, g_failTab = 0;
+        Show(true);
+        LoadFields();
+        net::Net().Connect(cfg.host, cfg.port, cfg.nick, cfg.password);
+        g_startAfterJoin = true;
+    } else if (mode == "host") {
+        cfg.password = ini.Get("launch", "password", cfg.password);
+        g_tab = 1, g_failTab = 1;
+        Show(true);
+        if (!host::Start(cfg.maxPlayers)) {
+            g_error = Format(TR("Не удалось создать игру: порт %u занят.", "Could not host: port %u is taken."), cfg.port);
+            return;
+        }
+        int slot = ini.GetInt("launch", "slot", 0);
+        g_startAfterHost = slot == -1                ? -1
+                           : slot >= 1 && slot <= 8 ? slot - 1
+                                                    : game::saves::NewestOwn(cfg.dir.substr(0, cfg.dir.rfind('/')));  // -1: a new game
+    }
+}
+
+// Any web page opens the launcher with a link at one tap, and Android asks nothing (the PC's browser does, 15.12): the
+// request goes after the player's yes. A newer link takes the place of one still asked about.
+void AskLink(const lobby::Listed& g) {
+    static int serial = 0;
+    int mine = ++serial;
+    auto outside = [] { return !net::Net().Online() && net::Net().GetState() != net::Session::State::Connecting; };
+    ui::AskYesNo(TR("Попроситься в игру по ссылке?", "Ask to join by the link?"),
+                 TR("Хост увидит ваш ник и решит, впустить ли вас.", "The host will see your nickname and decide whether to let you in."),
+                 TR("Да", "Yes"), TR("Нет", "No"),
+                 [g, outside, since = NowMs()](bool yes) {
+                     if (!yes || !outside()) return;
+                     if (NowMs() - since < 1000) return AskLink(g);  // a tap meant for the page the link was on: asked again
+                     LOGI("Invite link: a request to its host");
+                     opengames::Ask(g, Cfg().nick);
+                     opengames::Refresh();
+                     g_tab = 0, g_gamesPage = true;
+                     Show(true);
+                 },
+                 [mine, outside] { return mine == serial && outside(); });
+}
+
+// The invite link opened while the game runs (15.12): the launcher leaves "<id> <key>" in join_link.txt of the mod's
+// folder and brings the game up. After the player's yes the request goes as one from the list of open games, and the window
+// shows its answer.
+void LinkFromLauncher(bool online, bool busy) {
+    static uint64_t next = 0;
+    uint64_t now = NowMs();
+    if (now < next) return;
+    next = now + 1000;
+    std::string path = Cfg().dir + "/join_link.txt";
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return;
+    // a word left by a game that closed before it read it is no tap of now
+    bool stale = std::time(nullptr) - st.st_mtime > 120;
+    FILE* f = stale ? nullptr : std::fopen(path.c_str(), "rb");
+    if (!f) {
+        std::remove(path.c_str());
+        return;
+    }
+    char buf[160];
+    size_t n = std::fread(buf, 1, sizeof buf, f);
+    std::fclose(f);
+    std::remove(path.c_str());
+    lobby::Listed g;
+    std::string words(buf, n);  // 16 digits, a space, 64 digits
+    if (n != 81 || lobby::ParseLink("sacoop://join?g=" + words.substr(0, 16) + "&k=" + words.substr(17), g) != 1) {
+        LOGW("Invite link: the launcher's word is no link");
+        return;
+    }
+    if (online || busy) {
+        chat::Add(TR("Вы уже в игре по сети. Отключитесь и откройте ссылку снова.",
+                     "You are in a network game already. Disconnect and open the link again."),
+                  0xFFC8C8C8);
+        return;
+    }
+    AskLink(g);
+}
+
+// the game this phone joined, kept for «Вернуться к <host>» once it is in (the PC's [connect] last_*)
+void KeepLastGame(bool online) {
+    if (!online) {
+        g_lastSaved = false;
+        return;
+    }
+    if (g_lastSaved || host::Hosting()) return;
+    g_lastSaved = true;
+    auto& cfg = Cfg();
+    if (Trim(cfg.host).empty()) return;  // a game found nearby: nothing to type again
+    std::string name;
+    for (const auto& [id, peer] : net::Net().Peers())
+        if (peer.isHost) name = peer.name;
+    if (name.empty()) name = TR("хосту", "the host");
+    cfg.lastHost = name, cfg.lastJoin = Trim(cfg.host), cfg.lastPassword = cfg.password, cfg.lastPort = cfg.port;
+    cfg.Save();
+}
+
+// the host's yes to our request from the list: in at once, whatever the window shows
+void TakeAnswer(bool online, bool busy) {
+    auto answer = opengames::Asked();
+    if ((online || busy) && answer != opengames::Answer::None) {
+        opengames::Forget();  // in a game another way: a late yes must not take the player to this host after it
+        return;
+    }
+    if (answer != opengames::Answer::Yes) return;
+    auto& cfg = Cfg();
+    cfg.host = opengames::Code();
+    cfg.password = opengames::Password();
+    cfg.Save();
+    opengames::Forget();
+    g_gamesPage = false;
+    g_tab = 0, g_failTab = 0;
+    LoadFields();
+    net::Net().Connect(cfg.host, cfg.port, cfg.nick, cfg.password);
+    g_startAfterJoin = g_inMenu;
+}
+
+// «Открытые игры» of the join tab (the PC's F9 page): the list, a tap asks its host to let us in
+void GamesPage(float cx, float cy, float cw, float rowH, float s) {
+    ui::Text(cx, cy, TR("Открытые игры", "Open games"), 0.045f, kSaBlue);
+    float bw = cw * 0.2f;
+    auto state = opengames::Status();
+    if (Item(cx + cw - 2 * bw - 12 * s, cy - 4 * s, bw, rowH * 0.8f, TR("Обновить", "Refresh"), state != opengames::State::Loading,
+             false, 0.032f))
+        opengames::Refresh();
+    if (Item(cx + cw - bw, cy - 4 * s, bw, rowH * 0.8f, TR("Назад", "Back"), true, false, 0.032f)) {
+        g_gamesPage = false;
+        return;
+    }
+    cy += rowH + 6 * s;
+    std::vector<lobby::Listed> list = opengames::List();
+    if (list.empty()) {
+        const char* t = state == opengames::State::Loading ? TR("Ищем открытые игры...", "Looking for open games...")
+                        : state == opengames::State::Failed ? TR("Нет связи с сервером списка.", "No connection to the list's server.")
+                                                             : TR("Открытых игр сейчас нет.", "No open games now.");
+        ui::Text(cx, cy, t, 0.032f, kSaMuted);
+        cy += rowH;
+    }
+    float h = rowH * 0.85f;
+    for (size_t i = 0; i < list.size() && i < 5; ++i) {
+        const lobby::Listed& g = list[i];
+        bool ok = g.Compatible() && g.players < g.max;
+        std::string what = g.Compatible() ? (g.mission.empty() ? "-" : g.mission)
+                                          : Format(TR("другая версия %s", "version %s"), g.modVersion.c_str());
+        std::string label = Format("%s   %s   %d %s %d   %s", g.host.c_str(), what.c_str(), g.players, TR("из", "of"), g.max,
+                                   g.language == "en" ? "EN" : "RU");
+        if (Item(cx, cy, cw, h, label, ok, false, 0.032f)) opengames::Ask(g, Cfg().nick);
+        cy += h + 4 * s;
+    }
+    // a request by the invite link has no nickname of the host's: the link carries none
+    std::string note, host = opengames::AskedHost(), who = host.empty() ? TR("Хост", "The host") : host;
+    uint32_t colour = kSaBlue;
+    switch (opengames::Asked()) {
+        case opengames::Answer::Waiting:
+            note = host.empty() ? std::string(TR("Заявка отправлена. Ждём ответа хоста.", "Request sent. Waiting for the host."))
+                                : Format(TR("Заявка отправлена. Ждём ответа хоста %s.", "Request sent. Waiting for the host %s."), host.c_str());
+            break;
+        case opengames::Answer::No:
+            note = Format(TR("%s не принял заявку.", "%s did not let you in."), who.c_str()), colour = kSaRed;
+            break;
+        case opengames::Answer::Silent:
+            note = Format(TR("%s не ответил. Попробуйте ещё раз или войдите по коду.", "%s did not answer. Try again or join by the code."),
+                          who.c_str()),
+            colour = kSaRed;
+            break;
+        default:
+            break;
+    }
+    if (!note.empty()) ui::Text(cx, cy + 4 * s, note, 0.032f, colour);
 }
 
 }  // namespace
@@ -352,15 +595,24 @@ void StartGameAsked(bool inMenu, bool online, bool host) {
 
 void Open() { g_openAsked = true; }
 
+bool Close() {
+    bool was = g_visible;
+    Show(false);
+    return was;
+}
+
 namespace {
 
 // Our tile in the game's own main menu, after Resume, Start game and Settings: the game's way into co-op beside its own
 // modes. MainMenuScreen::AddAllItems (0x70E8A4) fills the screen by FlowScreen::AddItem(texture, GXT key, void (*)())
 // (0x710598: the texture by its name, with no check for none, so it is one of the menu's own; an item is 0x18 bytes of
 // the array at the screen's 0x60), FlowScreen::Render names an item by CText::Get of its key and FlowScreen::Update
-// calls its function on a tap. The key is ours, and the game's texts have none for it: CText::Get answers it here. The
-// title's menu only (the screen's 0x15 is 1 in the pause menu: under that one our window is not drawn). The way SAUtils
-// adds its buttons there (its MainMenuAddItems), which itself is built for 2.00 and 2.10 alone.
+// calls its function on a tap. The key is ours, and the game's texts have none for it: CText::Get answers it here. Our
+// window is not drawn under the pause menu (the screen's 0x15 is 1 there), so the pause menu's tile goes back to the game
+// as its Resume does (MainMenuScreen::OnResume, static: the menu unloaded, Menu_SwitchOffToGame) and opens it there (14.12:
+// the pause menu had no way into SA:COOP). The way SAUtils adds its buttons there (its MainMenuAddItems), which itself is
+// built for 2.00 and 2.10 alone.
+// «Quit game» ends both menus (features/quit): the game has the icon and the text of it and no tile.
 constexpr const char* kTileKey = "SACOOP";
 const int16_t kTileName[] = {'S', 'A', ':', 'C', 'O', 'O', 'P', 0};  // the game's texts are 16-bit, Latin as ASCII
 int16_t* (*o_textGet)(void*, const char*) = nullptr;
@@ -369,25 +621,31 @@ int16_t* H_textGet(void* text, const char* key) {
     return o_textGet(text, key);
 }
 void (*AddMenuItem)(void*, const char*, const char*, void (*)()) = nullptr;
+void (*ResumeGame)() = nullptr;
 void (*o_mainMenuItems)(void*) = nullptr;
 bool g_tile = false;  // the title's menu has our tile
 void H_mainMenuItems(void* screen) {
     o_mainMenuItems(screen);
-    if (screen && game::Field<uint8_t>(screen, 0x15) != 1) AddMenuItem(screen, "menu_mainplay", kTileKey, Open);
+    if (!screen) return;
+    bool pause = game::Field<uint8_t>(screen, 0x15) == 1;
+    if (o_textGet && (!pause || ResumeGame)) AddMenuItem(screen, "menu_mainplay", kTileKey, pause ? +[] { ResumeGame(), Open(); } : Open);
+    AddMenuItem(screen, "menu_mainquit", "FEP_QUI", pause ? +[] { quit::Ask(true); } : +[] { quit::Ask(false); });
 }
 
 }  // namespace
 
 void Install() {
     AddMenuItem = game::Fn<decltype(AddMenuItem)>("_ZN10FlowScreen7AddItemEPKcS1_PFvvE");
-    // without its name the tile would read as a missing text: none then, the button at the top is there either way
-    if (!AddMenuItem || !game::Hook("_ZN5CText3GetEPKc", (void*)H_textGet, (void**)&o_textGet)) {
-        LOGW("Main menu: the game's menu functions are not found, no SA:COOP tile there");
+    ResumeGame = game::Fn<decltype(ResumeGame)>("_ZN14MainMenuScreen8OnResumeEv");
+    if (!AddMenuItem) {
+        LOGW("The game's menus: FlowScreen::AddItem is not found, no tiles of ours there");
         return;
     }
+    // without its name the SA:COOP tile would read as a missing text: none then, the button at the top is there either way
+    bool named = game::Hook("_ZN5CText3GetEPKc", (void*)H_textGet, (void**)&o_textGet);
     if (game::Hook("_ZN14MainMenuScreen11AddAllItemsEv", (void*)H_mainMenuItems, (void**)&o_mainMenuItems)) {
-        g_tile = true;
-        LOGI("Main menu: an SA:COOP tile after the game's own");
+        g_tile = named;
+        LOGI("The game's menus: our tiles after its own");
     }
 }
 
@@ -397,6 +655,11 @@ void Draw(bool inMenu) {
     auto& session = net::Net();
     bool online = session.Online(), busy = session.GetState() == net::Session::State::Connecting;
     StartGameAsked(inMenu, online, host::Hosting());
+    FromLauncher(inMenu);
+    LinkFromLauncher(online, busy);
+    KeepLastGame(online);
+    TakeAnswer(online, busy);
+    if (online || busy) g_gamesPage = false;
     if (inMenu) g_pillShift = 0.0f;
     else if (g_buttonFinger < 0) PlacePill();  // held: it stays where the finger put it down
     float x0, y0, x1, y1;
@@ -433,6 +696,8 @@ void Draw(bool inMenu) {
         auto kindNow = [] {
             return hostscenes::SkipAsked()                  ? ACT_WATCH
                    : gunner::OffShown() || rctoys::OffShown() || aboard::OffShown() ? ACT_OFF
+                   // the PC host's Y at a start point and at the mission's marker: the partners are not waited for
+                   : missionwait::CanStartNow() || missionwait::CanSkipGoal() ? ACT_START
                    : aboard::BoardShown()                   ? ACT_BOARD
                    : jointjobs::PutShown()                  ? ACT_PUT
                    : hostcommands::ActionShown()            ? ACT_ACTION
@@ -445,6 +710,9 @@ void Draw(bool inMenu) {
                 if (gunner::OffShown()) gunner::Off();
                 else if (aboard::OffShown()) aboard::Off();
                 else rctoys::Off();
+            } else if (kind == ACT_START) {
+                if (missionwait::CanStartNow()) missionwait::StartNow();
+                else missionwait::SkipGoal();
             } else if (kind == ACT_BOARD) {
                 aboard::Board();
             } else if (kind == ACT_PUT) {
@@ -464,7 +732,7 @@ void Draw(bool inMenu) {
             ui::IconButton(g_actionX, ActionY(), ButtonR(),
                            kind == ACT_OFF         ? ui::Icon::OFF
                            : kind == ACT_PUT       ? ui::Icon::PUT
-                           : kind == ACT_WATCH     ? ui::Icon::WATCH
+                           : kind == ACT_WATCH || kind == ACT_START ? ui::Icon::WATCH
                            : kind == ACT_BOARD     ? ui::Icon::BOARD
                            : kind == ACT_PASSENGER ? ui::Icon::SEAT
                                                    : ui::Icon::HAND,
@@ -539,10 +807,20 @@ void Draw(bool inMenu) {
             } else {
                 ui::Text(cx, cy + 8 * s, code, 0.05f, kGold);
                 bool copied = NowMs() - g_copiedMs < 1500;
-                float bw = 340 * s;
+                float bw = 340 * s, gap = 16 * s;
                 if (Item(cx + cw - bw, cy, bw, rowH, copied ? TR("Скопировано", "Copied") : TR("Скопировать", "Copy"), true, copied) &&
                     ui::CopyText(code))
                     g_copiedMs = NowMs();
+                // The invite link by the system's «Share» to a messenger: a request to join, as the list's (15.12), with
+                // no code or password in it. Beside «Copy» where the code leaves room, under it where not.
+                bool beside = ui::TextWidth(code, 0.05f) + gap < cw - 2 * bw - gap;
+                if (!beside) cy += rowH + 6 * s;
+                if (Item(beside ? cx + cw - 2 * bw - gap : cx + cw - bw, cy, bw, rowH, TR("Поделиться", "Share"))) {
+                    std::string link = lobbyhost::ShareLink();
+                    if (!link.empty())
+                        intents::Share(Format(TR("Заходи ко мне в SA:COOP: %s", "Join me in SA:COOP: %s"), link.c_str()),
+                                       TR("Ссылка-приглашение", "Invite link"));
+                }
             }
             cy += rowH;
             // our hotspot's address and our Wi-Fi's: a friend connected to either finds us with an empty field
@@ -558,7 +836,7 @@ void Draw(bool inMenu) {
                          : Format(TR("Игроки: %zu", "Players: %zu"), session.Peers().size()));
         cy += capH + 4 * s;
         // the columns from the right as the PC's F2: the buttons, the ping, the money, the role; the nickname has the rest
-        float gap = 28 * s, rh = rowH * 0.9f, bs = rh - 12 * s, bgap = 8 * s, actW = 4 * bs + 3 * bgap;
+        float gap = 28 * s, rh = rowH * 0.9f, bs = rh - 12 * s, bgap = 8 * s, actW = 5 * bs + 4 * bgap;
         float colPing = cx + cw - actW - gap, colMoney = colPing - ui::TextWidth(TR("999 мс", "999 ms"), 0.03f) - gap;
         float roleW = std::max(ui::TextWidth(TR("напарник", "partner"), 0.032f), ui::TextWidth(TR("хост", "host"), 0.032f));
         float colRole = colMoney - ui::TextWidth(MoneyText(-99999999), 0.032f) - gap - roleW;
@@ -567,20 +845,33 @@ void Draw(bool inMenu) {
             ui::Rect(cx, cy, cx + cw, cy + rh, 0xFF090C10);
             float ty = cy + (rh - ui::LineHeight(0.036f)) * 0.5f, nx = cx + 20 * s;
             if (me ? voice::Transmitting() : voice::Speaking(id)) nx += ui::TalkMark(nx, ty, 0.036f, 0xFFFFDC50);  // talking now
-            ui::Text(nx, ty, Fit(me ? p.name + TR(" (вы)", " (you)") : p.name, colRole - gap - nx, 0.036f), 0.036f, me ? 0xFFFFFFFF : kText);
+            std::string name = Fit(me ? p.name + TR(" (вы)", " (you)") : p.name, colRole - gap - nx, 0.036f);
+            ui::Text(nx, ty, name, 0.036f, me ? 0xFFFFFFFF : kText);
+            // a voice set other than the others', beside the name: a changed volume is easily forgotten
+            if (float px = nx + ui::TextWidth(name, 0.036f) + 14 * s; !me && !voice::Muted(id) && voice::Volume(id) != 100 &&
+                px + ui::TextWidth("200%", 0.028f) < colRole - gap)
+                ui::Text(px, ty + (ui::LineHeight(0.036f) - ui::LineHeight(0.028f)), Format("%d%%", voice::Volume(id)), 0.028f, kSaMuted);
             ui::Text(colRole, ty, p.isHost ? TR("хост", "host") : TR("напарник", "partner"), 0.032f, p.isHost ? kSaBlue : kSaGreen);
             if (int32_t m = 0; money::Of(id, m)) ui::Text(colMoney, ty, MoneyText(m), 0.032f, kSaGreen, RIGHT);
             ui::Text(colPing, ty, Format(TR("%u мс", "%u ms"), me ? session.Rtt() : p.ping), 0.03f, kSaMuted, RIGHT);
-            if (!me) {  // the PC's F2 buttons: the gifts, then /tp and /tphere (requests the other player answers)
+            if (!me) {  // the PC's F2 buttons: the gifts, then /tp and /tphere (requests the other player answers), its voice
                 float bx = cx + cw - actW, by = cy + (rh - bs) * 0.5f;
                 bool gifts = !g_inMenu, tp = !g_inMenu && session.TeleportAllowed();  // no CJ in the menu
                 if (IconButton(bx, by, bs, ICON_GUN, gifts)) AskGun(id);
                 if (IconButton(bx + bs + bgap, by, bs, ICON_MONEY, gifts)) AskMoney(id);
                 if (IconButton(bx + 2 * (bs + bgap), by, bs, ICON_GO, tp)) teleport::Ask(id, false);
                 if (IconButton(bx + 3 * (bs + bgap), by, bs, ICON_CALL, tp)) teleport::Ask(id, true);
+                if (IconButton(bx + 4 * (bs + bgap), by, bs, voice::Muted(id) ? ICON_MUTED : ICON_VOICE, Cfg().voiceEnabled))
+                    g_mixerFor = g_mixerFor == id ? 0xFF : id;
             }
             cy += rh + 6 * s;
+            if (!me && id == g_mixerFor && Cfg().voiceEnabled) {
+                float sh = rowH * 1.2f;
+                VoiceStrip(id, cx, cy, cw, sh, s);
+                cy += sh + 6 * s;
+            }
         }
+        if (g_mixerFor != 0xFF && !session.Peers().count(g_mixerFor)) g_mixerFor = 0xFF;  // that player left
         cy += 10 * s;
         if (NowMs() < g_noteUntil) {
             ui::Text(cx, cy, g_note, 0.032f, 0xFFFF6464);
@@ -594,24 +885,27 @@ void Draw(bool inMenu) {
                      0.032f, kSaMuted);
             cy += capH + 10 * s;
         }
-        if (Item(cx, cy, cw * 0.4f, rowH, TR("Написать в чат", "Write to the chat"))) {
-            Show(false);  // the input line at the top, over the game
-            chat::Type();
-        }
-        if (contest::CanCall() && Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, contest::CallText(), true, false, 0.034f)) {
-            contest::Call();  // the others are challenged: the window closes on the game
-            Show(false);
-        } else if (sidejobs::CanCall() && Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, sidejobs::CallText(), true, false, 0.034f)) {
-            sidejobs::Call();  // the others are invited to our job
-            Show(false);
-        } else if (missionwait::CanStartNow() &&
-                   Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, TR("Начать миссию сразу", "Start the mission now"), true, false, 0.034f)) {
-            missionwait::StartNow();  // the partners away from our start point come over
-            Show(false);
-        } else if (missionwait::CanSkipGoal() &&
-                   Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, TR("Не ждать у цели", "Do not wait at the objective"), true, false, 0.034f)) {
-            missionwait::SkipGoal();  // the mission's marker counts at once
-            Show(false);
+        // four players with a voice strip open fill the window: these go rather than lie over its footer
+        if (cy + rowH <= footY - 12 * s) {
+            if (Item(cx, cy, cw * 0.4f, rowH, TR("Написать в чат", "Write to the chat"))) {
+                Show(false);  // the input line at the top, over the game
+                chat::Type();
+            }
+            if (contest::CanCall() && Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, contest::CallText(), true, false, 0.034f)) {
+                contest::Call();  // the others are challenged: the window closes on the game
+                Show(false);
+            } else if (sidejobs::CanCall() && Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, sidejobs::CallText(), true, false, 0.034f)) {
+                sidejobs::Call();  // the others are invited to our job
+                Show(false);
+            } else if (missionwait::CanStartNow() &&
+                       Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, TR("Начать миссию сразу", "Start the mission now"), true, false, 0.034f)) {
+                missionwait::StartNow();  // the partners away from our start point come over
+                Show(false);
+            } else if (missionwait::CanSkipGoal() &&
+                       Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, TR("Не ждать у цели", "Do not wait at the objective"), true, false, 0.034f)) {
+                missionwait::SkipGoal();  // the mission's marker counts at once
+                Show(false);
+            }
         }
     } else if (busy) {
         cy += SH() * 0.2f;
@@ -630,6 +924,8 @@ void Draw(bool inMenu) {
         else if (Trim(g_addr).empty() && g_failTab == 0)
             ui::Text(cx + cw * 0.5f, cy, TR("Ищем игру в вашей сети Wi-Fi.", "Looking for a game in your Wi-Fi network."), 0.03f,
                      kSaMuted, CENTER);
+    } else if (g_gamesPage) {
+        GamesPage(cx, cy, cw, rowH, s);
     } else {
         // ---- the form: the tabs, then the fields, the main action, an error
         float tw = cw * 0.3f;
@@ -686,11 +982,32 @@ void Draw(bool inMenu) {
             bool noTeleport = !cfg.partnerTeleport, noCheats = !cfg.partnerCheats;
             if (Checkbox(cx, cy, cw * 0.48f, ch, TR("Запретить напарникам /tp и /tphere", "No /tp and /tphere for partners"), noTeleport))
                 cfg.partnerTeleport = !noTeleport;
-            if (Checkbox(cx + cw * 0.52f, cy, cw * 0.48f, ch, TR("Запретить напарникам чит-коды", "No cheat codes for partners"), noCheats))
+            if (Checkbox(cx + cw * 0.52f, cy, cw * 0.48f, ch, TR("Запретить чит-коды всем", "No cheat codes for anyone"), noCheats))
                 cfg.partnerCheats = !noCheats;
+            cy += ch + 6 * s;
+            // in the list of open games of the launchers and the SA:COOP windows (features/lobby), as the PC's F9 box
+            if (Checkbox(cx, cy, cw * 0.48f, ch, TR("В списке игр", "In the list of games"), cfg.lobbyPublic)) cfg.Save();
             cy += ch + 10 * s;
         }
 
+        if (g_tab == 0) {  // back to the last game, or the list of open games (the PC's F9 row)
+            auto& cfg = Cfg();
+            float bh = rowH * 0.8f, half = cw * 0.49f;
+            if (!cfg.lastJoin.empty() &&
+                Item(cx, cy, half, bh, Format(TR("Вернуться к %s", "Back to %s"), cfg.lastHost.c_str()), true, false, 0.032f)) {
+                cfg.host = cfg.lastJoin, cfg.password = cfg.lastPassword, cfg.port = cfg.lastPort;
+                cfg.Save();
+                LoadFields();
+                g_failTab = 0;
+                session.Connect(cfg.host, cfg.port, cfg.nick, cfg.password);
+                g_startAfterJoin = g_inMenu;
+            }
+            if (Item(cx + cw - half, cy, half, bh, TR("Открытые игры", "Open games"), true, false, 0.032f)) {
+                g_gamesPage = true;
+                opengames::Refresh();
+            }
+            cy += bh + 10 * s;
+        }
         // an empty field on the join tab: the server is looked for nearby (a friend's hotspot we are connected to, our
         // own Wi-Fi), for phones that play through one's hotspot with no internet and so no code
         bool nearby = g_tab == 0 && Trim(g_addr).empty();
@@ -724,13 +1041,26 @@ void Draw(bool inMenu) {
         float wide = ui::TextWidth(label, size);
         return wide > width * 0.9f ? size * width * 0.9f / wide : size;
     };
+    // SkyGFX's colour filter, the next one on each tap: it changes the picture at once
+    auto colours = [&](float x, float w) {
+        const char* const filters[] = {TR("Цвета: телефон", "Colours: phone"), TR("Цвета: PS2", "Colours: PS2"),
+                                       TR("Цвета: ПК", "Colours: PC"), TR("Цвета: без фильтра", "Colours: no filter")};
+        constexpr int kNext[] = {3, 2, 0, 1};  // PS2, PC, the phone's, none
+        int filter = skygfx::Filter();
+        if (Item(x, footY, w, rowH, filters[filter], true, false, fit(filters[filter], w, 0.04f))) skygfx::SetFilter(kNext[filter]);
+    };
     float fw = cw * 0.26f;
+    static uint64_t s_leaveShown = 0;
     if (online || busy) {
+        s_leaveShown = NowMs();
         const char* leave = !online ? TR("Отмена", "Cancel") : host::Hosting() ? TR("Закончить игру", "End the game") : TR("Отключиться", "Disconnect");
         if (Item(cx, footY, fw, rowH, leave, true, false, fit(leave, fw, 0.042f))) {
             if (host::Hosting()) host::Stop();
             else session.Disconnect();
         }
+    } else if (!g_inMenu && skygfx::FilterRuns() && NowMs() - s_leaveShown > 1500) {
+        // alone in the world, where the colours are compared; not under a second tap on «Отключиться»
+        colours(cx, fw);
     }
     // the skins, the animations and the cheats in the middle
     struct Opens {
@@ -749,8 +1079,12 @@ void Draw(bool inMenu) {
     if (g_inMenu && skygfx::Bundled()) {
         bool on = skygfx::Enabled();
         const char* label = on ? TR("SkyGFX: вкл", "SkyGFX: on") : TR("SkyGFX: выкл", "SkyGFX: off");
-        float sw = cw * 0.3f;
-        if (Item(cx + (cw - sw) * 0.5f, footY, sw, rowH, label, true, on, fit(label, sw, 0.04f))) {
+        float sw = cw * 0.22f, sx = cx + (cw - sw) * 0.5f;
+        if (on) {  // its colours beside it
+            sx = cx + cw * 0.5f - sw - 6 * s;
+            colours(sx + sw + 12 * s, sw);
+        }
+        if (Item(sx, footY, sw, rowH, label, true, on, fit(label, sw, 0.04f))) {
             skygfx::SetEnabled(!on);
             ui::Toast(on ? TR("SkyGFX выключится после перезапуска игры", "SkyGFX goes off after the game restarts")
                          : TR("SkyGFX включится после перезапуска игры", "SkyGFX comes on after the game restarts"));

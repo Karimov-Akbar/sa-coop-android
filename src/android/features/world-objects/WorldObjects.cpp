@@ -1,8 +1,11 @@
 #include "features/world-objects/WorldObjects.h"
 
+#include <strings.h>
+
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "common/api/protocol/Protocol.h"
@@ -54,6 +57,8 @@ struct Thing {
     bool byCopy = false;     // its first change here was a copy's of another game's car or person: not ours
     bool following = false;  // our copy plays the other game's moves
     uint64_t updatedMs = 0, sentMs = 0, appliedMs = 0, seenMs = 0;
+    int ref = -1;       // the object's handle as it was recorded here: another one is the object made again
+    bool open = false;  // a gate, the other game's: it stands open there (its last move was away from its shut place)
 };
 std::vector<Thing> g_things;
 // A script takes a part of the map out (REMOVE_IPL, CIplStore::RemoveIplAndIgnore): when the part comes back its objects
@@ -87,6 +92,24 @@ float Dist(const CVector& a, const CVector& b) {
     return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
 }
 uint32_t& Flags(void* e) { return Field<uint32_t>(e, kEntFlags); }
+
+// The gates of the K.A.C.C. depot and of the military base: gates_script.scm (GATEOS, the same here as the PC's) runs on
+// each one by our player, slides it open before a military vehicle or on a mission's word, and shut once he is 20 m away.
+// Taken for an object made anew, a gate on its way was put back ten times a second where the last look had found it and
+// never opened (#204 of the PC mod). Each game's own script moves its gate, and one that stands open in the other game is
+// opened by ours while our player is near. The script's locals (CRunningScript +0x6C): 0 the object, 1 its step (0 shut,
+// 1 told to open ... 4 open, 5 closing).
+std::map<int, int32_t*> g_gateSteps;  // by the gate's handle, this look
+std::set<int> g_gateModels;           // the models seen with that script: never put back by a record
+void FindGates() {
+    static auto* active = (void* const*)game::Addr("_ZN11CTheScripts14pActiveScriptsE");
+    g_gateSteps.clear();
+    for (void* script = active ? *active : nullptr; script; script = Field<void*>(script, 0x00)) {
+        if (strncasecmp(&Field<char>(script, 0x10), "gateos", 8)) continue;
+        auto* locals = &Field<int32_t>(script, 0x6C);
+        if (void* o = GetObject(locals[0])) g_gateSteps[locals[0]] = &locals[1], g_gateModels.insert(Field<int16_t>(o, kModel));
+    }
+}
 
 // its map entry: the reference the game keeps (cleared when the entry goes), of the same model
 void* Dummy(void* o) {
@@ -220,9 +243,42 @@ bool CopyNear(const CVector& at) {
     return copy;
 }
 
+WireQuat RotationOf(void* o) {
+    uint8_t* m = Mat(o);
+    return vehicles::FromAxes({*(CVector*)m, *(CVector*)(m + 0x10), *(CVector*)(m + 0x20)});
+}
+
+// a gate of GATEOS (above): ours goes to the others as it moves, and the other game's open one opens ours
+void LookAtGate(void* o, int handle, Thing*& t, uint16_t model, const CVector& origin, const CVector& at, const CVector& player) {
+    auto it = g_gateSteps.find(handle);
+    if (it == g_gateSteps.end()) return;  // no script on it: our player is not by it
+    int32_t& step = *it->second;
+    bool moved = Dist(at, origin) > 0.05f;
+    if (step == 0 && t && t->open && std::fabs(player.x - at.x) < 18.0f && std::fabs(player.y - at.y) < 18.0f) {
+        step = 1;
+        t->remote = false, t->moved = moved, t->pos = at;
+        LOGI("The gate at %.1f,%.1f stands open in the other game: opened here too", origin.x, origin.y);
+        return;
+    }
+    if (!t && !moved) return;
+    if (!t) {
+        g_things.push_back({});
+        t = &g_things.back();
+        t->model = model;
+        t->origin = origin;
+    }
+    if (step == 0 && t->remote) return;  // shut here: nothing of ours to say
+    if (moved == t->moved && (!moved || Dist(at, t->pos) <= 0.1f)) return;
+    t->remote = false, t->moved = moved, t->moving = false, t->pos = at, t->rot = RotationOf(o);
+    t->speed = t->turn = CVector{};
+    t->updatedMs = t->sentMs = NowMs();
+    Send(*t, true);
+}
+
 void Scan() {
     void* me = FindPlayerPed(-1);
     if (!me) return;
+    FindGates();
     CVector mp = Pos(me);
     uint64_t now = NowMs();
     int sends = 0;
@@ -240,6 +296,10 @@ void Scan() {
             t = nullptr;
         }
         if (t) t->seenMs = now;
+        if (g_gateModels.count(model)) {
+            LookAtGate(o, h, t, model, origin, at, mp);
+            continue;
+        }
         if (t && t->remote) {
             // the other game moves it right now, or this copy is behind its last word: as there
             bool driven = t->moving && now - t->updatedMs < kFollowMs;
@@ -247,8 +307,10 @@ void Scan() {
                 CatchUp(o, *t, driven);
                 continue;
             }
-        } else if (t && !Moving(o) && (StageOf(o) < t->stage || (t->moved && !t->moving && Dist(at, t->pos) > 0.1f))) {
+        } else if (t && !Moving(o) &&
+                   (StageOf(o) < t->stage || (t->moved && !t->moving && h != t->ref && Dist(at, t->pos) > 0.1f))) {
             CatchUp(o, *t, false);  // ours, made again since (streamed out and in): as it was left
+            t->ref = h;
             continue;
         }
         uint8_t stage = StageOf(o);
@@ -266,12 +328,11 @@ void Scan() {
         // game tells its own change if there was one (the PC's 28.10)
         if (!t->remote && !t->byCopy && t->stage == 0 && !t->moved && changed && CopyNear(at)) t->byCopy = true;
         if (t->byCopy && !t->remote) {
-            t->stage = stage, t->moved = moved, t->moving = moving, t->pos = at, t->updatedMs = now;
+            t->stage = stage, t->moved = moved, t->moving = moving, t->pos = at, t->updatedMs = now, t->ref = h;
             continue;
         }
         // on the move ten times a second, turning on the spot by a few degrees once a second, lying still no more
-        uint8_t* m = Mat(o);
-        WireQuat rot = vehicles::FromAxes({*(CVector*)m, *(CVector*)(m + 0x10), *(CVector*)(m + 0x20)});
+        WireQuat rot = RotationOf(o);
         float dot = std::fabs(rot.x * t->rot.x + rot.y * t->rot.y + rot.z * t->rot.z + rot.w * t->rot.w);
         bool stirring = moving && Dist(at, t->pos) > 0.05f, rocking = moving && !stirring && dot < 0.9995f;
         if (!changed && !(stirring && now - t->sentMs >= 100u) && !(rocking && now - t->sentMs >= 1000u)) continue;
@@ -286,6 +347,7 @@ void Scan() {
         t->speed = Field<CVector>(o, kMoveSpeed);
         t->turn = Field<CVector>(o, kTurnSpeed);
         t->weapon = Field<uint8_t>(o, kLastWeapon);
+        t->ref = h;
         t->updatedMs = t->sentMs = now;
         Send(*t, changed);
     }
@@ -335,6 +397,8 @@ void Handle(uint8_t from, Reader& r) {
         t->model = model;
         t->origin = origin;
     }
+    float was = t->moved ? Dist(t->pos, origin) : 0.0f, off = (flags & F_MOVED) ? Dist({p.x, p.y, p.z}, origin) : 0.0f;
+    if (std::fabs(off - was) > 0.05f) t->open = off > was;
     t->remote = true;
     t->stage = std::max(t->stage, stage);
     t->moved = (flags & F_MOVED) != 0;

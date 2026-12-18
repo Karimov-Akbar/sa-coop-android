@@ -419,7 +419,7 @@ void Answer(bool yes) {
     };
     if (caller && me && (g_c.kind == DANCE || g_c.kind == BASKET) && g_run.kind != g_c.kind) {
         CVector c = pos(caller), p = pos(me);
-        bool there = Field<int8_t>(me, kArea) == Field<int8_t>(caller, kArea) && std::hypot(c.x - p.x, c.y - p.y) < 25.0f;
+        bool there = game::PlayerArea(me) == Field<int8_t>(caller, kArea) && std::hypot(c.x - p.x, c.y - p.y) < 25.0f;
         if (!there) {
             float r = Field<float>(caller, kRotation), side = g_c.kind == DANCE ? 0.0f : 1.5f;
             players::MoveTo(c.x + std::cos(r) * side, c.y + std::sin(r) * side, c.z - 1.0f, Field<int8_t>(caller, kArea));

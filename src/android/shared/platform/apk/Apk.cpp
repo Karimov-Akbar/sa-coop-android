@@ -1,5 +1,6 @@
 #include "shared/platform/apk/Apk.h"
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -101,6 +102,34 @@ bool Open() {
     return ok;
 }
 
+// /data/user/<n>/<package>/files/packs/game/ : where the loader gives the game its downloaded data (Android's uid is
+// user * 100000 + app)
+std::string PackRoot() {
+    std::string dir = Cfg().dir, mark = "Android/data/";  // Android/data/<package>/files/coop
+    size_t from = dir.find(mark), to = from == std::string::npos ? from : dir.find('/', from + mark.size());
+    if (to == std::string::npos) return "";
+    return Format("/data/user/%u/", (unsigned)getuid() / 100000u) + dir.substr(from + mark.size(), to - from - mark.size()) +
+           "/files/packs/game/";
+}
+
+// the files under a downloaded folder, by their names in it in lower case
+void Files(const std::string& root, const std::string& rel, std::map<std::string, Entry>& out, int depth) {
+    DIR* d = depth > 6 ? nullptr : opendir((root + rel).c_str());
+    if (!d) return;
+    while (dirent* e = readdir(d)) {
+        std::string name = e->d_name;
+        if (name == "." || name == ".." || (name.size() > 5 && name.compare(name.size() - 5, 5, ".part") == 0)) continue;
+        if (name.size() > 3 && name.compare(name.size() - 3, 3, ".ok") == 0) continue;  // the launcher's checked mark
+        struct stat st{};
+        std::string path = root + rel + name;
+        if (stat(path.c_str(), &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) Files(root, rel + name + "/", out, depth + 1);
+        else if (S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 0xFFFFFFFFll)
+            out[ToLower(rel + name)] = {0, (uint32_t)st.st_size, path};
+    }
+    closedir(d);
+}
+
 }  // namespace
 
 const std::map<std::string, Entry>& Stored(const std::string& folder) {
@@ -124,18 +153,43 @@ const std::map<std::string, Entry>& Stored(const std::string& folder) {
         if (!ReadAt(local, h, sizeof h) || U32(h) != kLocal) continue;
         out[ToLower(name.substr(folder.size()))] = {(uint64_t)local + 30 + U16(h + 26) + U16(h + 28), size};
     }
-    LOGI("APK: %zu stored files under %s", out.size(), folder.c_str());
+    if (out.empty())
+        if (std::string root = PackRoot(); !root.empty()) Files(root + folder, "", out, 0);
+    LOGI("APK: %zu stored files under %s%s", out.size(), folder.c_str(),
+         !out.empty() && !out.begin()->second.file.empty() ? " (downloaded)" : "");
     return out;
 }
 
 bool ReadAt(const Entry& e, uint64_t at, void* to, size_t n) {
+    if (!e.file.empty()) {
+        int fd = at <= e.size && n <= e.size - at ? open(e.file.c_str(), O_RDONLY | O_CLOEXEC) : -1;
+        bool ok = fd >= 0;
+        for (size_t done = 0; ok && done < n;) {
+            ssize_t r = pread(fd, (uint8_t*)to + done, n - done, (off_t)(at + done));
+            ok = r > 0;
+            if (ok) done += (size_t)r;
+        }
+        if (fd >= 0) close(fd);
+        return ok;
+    }
     return Open() && at <= e.size && n <= e.size - at && ReadAt(e.offset + at, to, n);
 }
 
 bool Read(const Entry& e, std::vector<uint8_t>& out) {
-    if (!Open()) return false;
+    if (e.file.empty() && !Open()) return false;
     out.resize(e.size);
-    return ReadAt(e.offset, out.data(), out.size());
+    return e.file.empty() ? ReadAt(e.offset, out.data(), out.size()) : ReadAt(e, 0, out.data(), out.size());
+}
+
+bool PlayerHas(const char* name) {
+    void* loader = dlopen("libSACOOP_loader.so", RTLD_NOW | RTLD_NOLOAD);
+    auto* has = loader ? (int (*)(const char*))dlsym(loader, "SacoopPlayerHas") : nullptr;
+    return has && has(name);
+}
+
+void PlayerRan() {
+    void* loader = dlopen("libSACOOP_loader.so", RTLD_NOW | RTLD_NOLOAD);
+    if (auto* ran = loader ? (void (*)())dlsym(loader, "SacoopPlayerRan") : nullptr) ran();
 }
 
 }  // namespace coop::apk

@@ -33,6 +33,8 @@ bool Pending();  // one asked for is not applied yet
 // palette (the showroom's choice: CVehicle +0x574-0x577 as CVehicle::SetupRender reads them), before the vehicles' sync
 // tells the others of it. What came of the last one:
 enum class Spawned { NONE, PUT, INDOORS, FAILED };
+// a cheat of ours that is no code of the game's was used (MapTeleport): the times cheated and the game's mark, as a typed one
+void CountCheat();
 void SpawnVehicle(int model, const uint8_t colour[4]);
 Spawned LastSpawn(int& model);  // NONE until the next one is done
 

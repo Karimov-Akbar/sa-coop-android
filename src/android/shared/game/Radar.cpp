@@ -62,7 +62,7 @@ bool Lives(int index, uint16_t counter) {
 
 // CRadar::Save: our blips out of it, the own looks in, for the save alone. A co-op save (overlay::coopSave: a partner's
 // save with the host's world on ours, which the PC's partner's save is) keeps the host's start points ours stood for,
-// marked (kCoopContact), and leaves out our own ones the host has no such point for.
+// marked (kCoopStory), and leaves out our own ones the host has no such point for.
 void (*o_save)() = nullptr;
 void HookSave() {
     Fresh();
@@ -72,7 +72,7 @@ void HookSave() {
     for (int h : g_mine)
         if (uint8_t* t = Of(h)) {
             if (coop && Type(t) == TYPE_CONTACT) {
-                marked.push_back({t, Field<uint32_t>(t, COLOUR)}), Field<uint32_t>(t, COLOUR) = kCoopContact;
+                marked.push_back({t, Field<uint32_t>(t, COLOUR)}), Field<uint32_t>(t, COLOUR) = kCoopStory;
                 continue;
             }
             out.push_back({t, t[FLAGS]}), t[FLAGS] &= ~F_IN_USE;
@@ -131,6 +131,11 @@ bool Install() {
     if (!g_traces) return false;
     Hook("_ZN6CRadar4SaveEv", (void*)HookSave, (void**)&o_save);
     return true;
+}
+
+bool IsCoopContact(const uint8_t* t) {
+    uint32_t colour = Field<uint32_t>(t, COLOUR);
+    return colour == kCoopContact || colour == kCoopStory;
 }
 
 uint8_t* At(int index) { return g_traces && index >= 0 && index < kTraces ? g_traces + index * kTraceSize : nullptr; }

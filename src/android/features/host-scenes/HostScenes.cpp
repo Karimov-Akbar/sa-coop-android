@@ -852,6 +852,13 @@ void Follow(Reader& r, int32_t area) {
         LOGI("The host's %s to area %d: we stay (%s)", named ? "start now" : "mission moved it", area, busy);
         return;
     }
+    // a short way off, out of a cutscene (the PC host's kMovedAfterScene, 30 m at most): in a car (or put back into it by
+    // the scene's end) we stay in it, it needs no carrying there
+    if (!named && area == 0 && fromArea == 0 && std::hypot(to.x - from.x, to.y - from.y, to.z - from.z) <= 30.0f &&
+        (g_inScene ? g_car >= 0 : InCar(me))) {
+        LOGI("The host's mission moved it a few metres off: we are in a car and stay");
+        return;
+    }
     int rank = std::max(players::PartnerRank(s.MyId()), 0);
     float a = heading + (rank == 1 ? 3.14159265f : rank >= 2 ? -1.5707963f : 0.0f);  // right hand, left, behind
     CVector at{to.x, to.y, to.z}, p{to.x + std::cos(a) * 1.5f, to.y + std::sin(a) * 1.5f, to.z};

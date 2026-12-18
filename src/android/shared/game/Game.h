@@ -73,6 +73,9 @@ constexpr int kKeepObjects = 20;  // as the PC's: the game's own objects keep th
 // (ResetAreaCodeForVisibleObjects). Area 13 is a real interior too: read plainly, an empty car by the door stood where no
 // player is, left the network, another game took its copy over, and after the fade both had two (the PC's TrueArea).
 int8_t TrueArea(const void* e);
+// Our player's area as the other games are told it and as theirs is compared with it: CJ's own, or outside a cutscene
+// the interior a script shows while CJ's own stays 0 (HEIST2's dam hall: SET_AREA_VISIBLE alone, the PC's 06.12)
+int8_t PlayerArea(const void* me);
 
 // CPlayerInfo is 0x1D8 bytes (FindPlayerCoors: index * 472); its first field is the player's CPed*.
 constexpr int kPlayerInfoSize = 0x1D8;

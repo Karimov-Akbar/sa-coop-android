@@ -1,6 +1,7 @@
 #include "features/mission-text/MissionText.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -79,6 +80,22 @@ bool PrintedLately(const std::u16string& t) {
     return false;
 }
 
+// A host's own text (a key this game has not) as the game will show it. Each ~1~ becomes a number of up to 9 letters
+// (the numbers are kept so, below), and the shown message goes through buffers of 400 letters on the stack
+// (CMessages::Display, InsertStringInString: REA 0x69DDB8, 0x69E0FC) with no bound: a text made to grow past them wrote
+// over the stack (the PC's security check of 09.12). ~k~ (a key's name) and ~a~ (a string) grow by what the game puts
+// there: a PC's key tip means nothing on a phone, so such a text is not shown.
+bool FitsShown(const std::string& text) {
+    size_t numbers = 0;
+    for (size_t i = 0; i + 2 < text.size(); ++i) {
+        if (text[i] != '~' || text[i + 2] != '~') continue;
+        char c = (char)tolower((unsigned char)text[i + 1]);
+        if (c == 'k' || c == 'a') return false;
+        numbers += c == '1';
+    }
+    return numbers <= 6 && text.size() + 6 * numbers <= 399;
+}
+
 void HandleText(uint8_t from, Reader& r) {
     uint8_t kind = r.U8();
     std::string text = r.Str(399);
@@ -94,11 +111,19 @@ void HandleText(uint8_t from, Reader& r) {
     auto& session = net::Net();
     if (!r.Ok() || !session.FromStory(from)) return;
     if ((kind == TXT_BIG || kind == TXT_BIG_Q) && flag > 6) return;  // CMessages::BIGMessages has 7 styles
+    // CMessages::InsertNumberInString writes each number with "%d" into a buffer of 10 (REA 0x69DEA8, 0x69EAB0): a
+    // number of more letters overran it, with our own texts too
+    for (int& v : n) v = std::clamp(v, -99999999, 999999999);
     Text t = game::GxtByHash(hash, table);
     if (!t && !text.empty()) {
         // a key this phone has not (a PC's tip about its keys, a mod's text): readable here only in plain ASCII, the host's
         // other letters are its font's and came out as question marks
         if (std::any_of(text.begin(), text.end(), [](unsigned char c) { return c >= 128; })) return;
+        if (!FitsShown(text)) {
+            static int told = 0;
+            if (told++ < 5) LOGW("The host's text (%zu letters) would not fit the game's buffers as shown: left out", text.size());
+            return;
+        }
         t = Pooled(text);
     }
     // the host's lines without CJ's name where its skin's voice says them (features/skins)

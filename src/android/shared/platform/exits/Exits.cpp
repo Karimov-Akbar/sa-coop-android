@@ -3,6 +3,7 @@
 #include <android/api-level.h>
 #include <jni.h>
 #include <mod/amlmod.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +14,7 @@
 
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
+#include "shared/config/Config.h"
 #include "shared/platform/exits/Tombstone.h"
 
 namespace coop::exits {
@@ -75,13 +77,24 @@ std::string Memory() {
 namespace {
 
 struct Exit {
-    int reason = 0, status = 0;
+    int reason = 0, status = 0, pid = 0;
     long long ms = 0, pss = 0, rss = 0;
     std::string text;
     std::vector<uint8_t> trace;  // a native crash's tombstone (Android 12 and on)
 };
 
-constexpr int kCrashNative = 5;  // ApplicationExitInfo.REASON_CRASH_NATIVE
+constexpr int kSignaled = 2, kCrashNative = 5;  // ApplicationExitInfo.REASON_*
+
+// The launcher ended the process of a game the player had quit (its number in coop/ended-game.txt): the system tells of a
+// signal 9 then, as of any kill
+bool EndedByLauncher(const Exit& x) {
+    if (x.reason != kSignaled || x.status != 9 || !x.pid) return false;
+    FILE* f = fopen((Cfg().dir + "/ended-game.txt").c_str(), "r");
+    int pid = 0;
+    bool same = f && fscanf(f, "%d", &pid) == 1 && pid == x.pid;
+    if (f) fclose(f);
+    return same;
+}
 
 // a Java InputStream's bytes, at most `most`, the stream closed after
 std::vector<uint8_t> ReadStream(JNIEnv* env, jobject stream, size_t most) {
@@ -103,8 +116,9 @@ std::vector<uint8_t> ReadStream(JNIEnv* env, jobject stream, size_t most) {
     return out;
 }
 
-// the app's last ends, the newest first (getHistoricalProcessExitReasons gives them so); none before Android 11 or
-// without the app's context yet
+// the game's last ends, the newest first (getHistoricalProcessExitReasons gives them so); none before Android 11 or
+// without the app's context yet. Of the app's main process: the launcher has its own (":launcher"), whose ends say
+// nothing of the game
 std::vector<Exit> ReadExits(int most) {
     std::vector<Exit> out;
     // 05.12.2026: Android 9 aborted the game in the first frame: the missing ApplicationExitInfo left a
@@ -133,27 +147,38 @@ std::vector<Exit> ReadExits(int most) {
     jmethodID size = env->GetMethodID(listCls, "size", "()I"), at = env->GetMethodID(listCls, "get", "(I)Ljava/lang/Object;");
     jmethodID reason = env->GetMethodID(infoCls, "getReason", "()I"), status = env->GetMethodID(infoCls, "getStatus", "()I");
     jmethodID when = env->GetMethodID(infoCls, "getTimestamp", "()J"), pss = env->GetMethodID(infoCls, "getPss", "()J");
-    jmethodID rss = env->GetMethodID(infoCls, "getRss", "()J");
+    jmethodID rss = env->GetMethodID(infoCls, "getRss", "()J"), pid = env->GetMethodID(infoCls, "getPid", "()I");
+    jmethodID process = env->GetMethodID(infoCls, "getProcessName", "()Ljava/lang/String;");
     jmethodID about = env->GetMethodID(infoCls, "getDescription", "()Ljava/lang/String;");
     jmethodID traceOf = env->GetMethodID(infoCls, "getTraceInputStream", "()Ljava/io/InputStream;");
     bad(false);  // none before Android 11: no trace then
-    if (bad(!service || !exits || !size || !at || !reason || !status || !when || !pss || !rss || !about)) {
+    if (bad(!service || !exits || !size || !at || !reason || !status || !when || !pss || !rss || !pid || !process || !about)) {
         env->PopLocalFrame(nullptr);
         return out;
     }
     jobject am = env->CallObjectMethod(ctx, service, env->NewStringUTF("activity"));
-    jobject list = am && !bad(false) ? env->CallObjectMethod(am, exits, (jstring) nullptr, 0, most) : nullptr;
+    jobject list = am && !bad(false) ? env->CallObjectMethod(am, exits, (jstring) nullptr, 0, 16) : nullptr;  // all it keeps
     jint n = list && !bad(false) ? env->CallIntMethod(list, size) : 0;
-    for (jint i = 0; i < n && !bad(false); ++i) {
+    auto text = [&](jobject of, jmethodID what) {
+        std::string out;
+        auto s = (jstring)env->CallObjectMethod(of, what);
+        if (!s || bad(false)) return out;
+        const char* c = env->GetStringUTFChars(s, nullptr);
+        if (c) out = c, env->ReleaseStringUTFChars(s, c);
+        env->DeleteLocalRef(s);
+        return out;
+    };
+    for (jint i = 0; i < n && (int)out.size() < most && !bad(false); ++i) {
         jobject e = env->CallObjectMethod(list, at, i);
         if (bad(!e)) break;
-        Exit x;
-        x.reason = env->CallIntMethod(e, reason), x.status = env->CallIntMethod(e, status);
-        x.ms = env->CallLongMethod(e, when), x.pss = env->CallLongMethod(e, pss), x.rss = env->CallLongMethod(e, rss);
-        if (auto d = (jstring)env->CallObjectMethod(e, about); d && !bad(false)) {
-            const char* c = env->GetStringUTFChars(d, nullptr);
-            if (c) x.text = c, env->ReleaseStringUTFChars(d, c);
+        if (text(e, process).find(':') != std::string::npos) {
+            env->DeleteLocalRef(e);
+            continue;
         }
+        Exit x;
+        x.reason = env->CallIntMethod(e, reason), x.status = env->CallIntMethod(e, status), x.pid = env->CallIntMethod(e, pid);
+        x.ms = env->CallLongMethod(e, when), x.pss = env->CallLongMethod(e, pss), x.rss = env->CallLongMethod(e, rss);
+        x.text = text(e, about);
         if (bad(false)) break;
         // each native crash's tombstone, as long as the system keeps it: 03.12.2026 two of three crashes before a run
         // went without a stack, the newest alone had one
@@ -176,7 +201,8 @@ void LogLastExits() {
         struct tm lt {};
         localtime_r(&t, &lt);
         LOGI("An earlier run of the game ended %02d.%02d %02d:%02d:%02d: %s (status %d, memory %lld MB, resident %lld MB)%s%s",
-             lt.tm_mday, lt.tm_mon + 1, lt.tm_hour, lt.tm_min, lt.tm_sec, ReasonName(x.reason), x.status, x.pss / 1024,
+             lt.tm_mday, lt.tm_mon + 1, lt.tm_hour, lt.tm_min, lt.tm_sec,
+             EndedByLauncher(x) ? "quit by the player, its process ended by the launcher" : ReasonName(x.reason), x.status, x.pss / 1024,
              x.rss / 1024, x.text.empty() ? "" : ": ", x.text.c_str());
         // 01.12.2026: a phone crashed four times by the host's garage, its log cut off before anything of it
         Crash c;
@@ -202,7 +228,30 @@ bool LastClosedByPlayer() {
     std::vector<Exit> last = ReadExits(1);
     if (last.empty()) return false;
     int r = last[0].reason;  // EXIT_SELF 1 (the game's own quit), USER_REQUESTED 10, USER_STOPPED 11
-    return r == 1 || r == 10 || r == 11 || (r == 13 && last[0].text.find("Swipe") != std::string::npos);  // OTHER: a swipe away
+    return r == 1 || r == 10 || r == 11 || (r == 13 && last[0].text.find("Swipe") != std::string::npos)  // OTHER: a swipe away
+           || EndedByLauncher(last[0]);
+}
+
+bool ToLauncher() {
+    JNIEnv* env = Env();
+    jobject ctx = env ? aml->GetAppContextObject() : nullptr;
+    if (!ctx || env->PushLocalFrame(16) != JNI_OK) return false;
+    // what the app's icon sends, so the icon finds this task again; NEW_TASK | CLEAR_TASK: the game's activity, in that
+    // task, is finished by the system before the launcher's opens
+    jclass intent = env->FindClass("android/content/Intent"), context = env->FindClass("android/content/Context");
+    jobject i = env->NewObject(intent, env->GetMethodID(intent, "<init>", "(Ljava/lang/String;)V"), env->NewStringUTF("android.intent.action.MAIN"));
+    env->CallObjectMethod(i, env->GetMethodID(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;"),
+                          env->NewStringUTF("android.intent.category.LAUNCHER"));
+    env->CallObjectMethod(i, env->GetMethodID(intent, "setClassName", "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;"),
+                          ctx, env->NewStringUTF("com.sacoop.launcher.LauncherActivity"));
+    env->CallObjectMethod(i, env->GetMethodID(intent, "addFlags", "(I)Landroid/content/Intent;"), (jint)(0x10000000 | 0x00008000));
+    env->CallObjectMethod(i, env->GetMethodID(intent, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;"),
+                          env->NewStringUTF("game_quit"), (jint)getpid());
+    env->CallVoidMethod(ctx, env->GetMethodID(context, "startActivity", "(Landroid/content/Intent;)V"), i);
+    bool ok = !env->ExceptionCheck();  // ActivityNotFoundException: an APK without the launcher
+    if (!ok) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    return ok;
 }
 
 }  // namespace coop::exits

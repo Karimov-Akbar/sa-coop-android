@@ -98,10 +98,14 @@ void* Find(int block, uint32_t key) {
 
 void* Clump(void* ped) { return ped ? Field<void*>(ped, kClump) : nullptr; }
 
-// a block's animations in memory: the game's IFP asked of CStreaming, a pack of ours (Packs.cpp) loaded with the mod and
-// never asked for (it has no file in the game's IMG)
+// a block's animations in memory: one the game has loaded is ready as it is, the game's IFP asked of CStreaming, a pack
+// of ours (Packs.cpp) loaded with the mod and never asked for (it has no file in the game's IMG). PED.IFP the game loads
+// itself at its start (CAnimManager::LoadAnimFiles), it has no place in an IMG and CStreaming never marks it loaded: asked
+// for, it was read from a place never set and the stream thread crashed (03.12.2026 the chair's sitting, 05.12 the
+// middle finger and the drunk walk; app/patches, H_requestModel). The PC's NeedBlock tests the block first too.
 bool BlockReady(int b) {
-    if (game::anim::Own(b)) return Block(b)[kBlockLoaded];
+    if (Block(b)[kBlockLoaded]) return true;
+    if (game::anim::Own(b)) return false;
     return game::ModelReady(kIfpBase + b);
 }
 
@@ -864,7 +868,7 @@ int Partner(float* heading = nullptr, CVector* at = nullptr) {
         if (id == net::Net().MyId()) continue;
         int h = players::HandleOf(id);
         void* ped = h >= 0 ? GetPed(h) : nullptr;
-        if (!ped || ((Field<uint8_t>(ped, 0x585) & 1) && Field<void*>(ped, 0x708)) || Field<int8_t>(ped, 0x4B) != Field<int8_t>(me, 0x4B))
+        if (!ped || ((Field<uint8_t>(ped, 0x585) & 1) && Field<void*>(ped, 0x708)) || Field<int8_t>(ped, 0x4B) != game::PlayerArea(me))
             continue;
         auto* m = Field<uint8_t*>(ped, 0x18);
         if (!m) continue;

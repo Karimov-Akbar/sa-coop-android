@@ -5,6 +5,7 @@
 // in sight beside the pilot where the model has that seat, the others hidden behind the front seats. The others put his
 // copy there (G_PED_ATTACH with the aboard flags, features/on-cars). "Get off" takes him off: beside an aircraft, with a
 // parachute up in the air, or where he sits on the boat. "View": from behind the vehicle, or the cabin's or his gun's.
+// Standing on a car's bed or roof (the PC's #183), "Aboard" ties him on it where he stands.
 // Game thread.
 #include <cstdint>
 
@@ -21,6 +22,8 @@ bool OffShown();      // aboard: the button "Get off"
 void Off();
 bool ViewShown();     // aboard: the button "View"
 void ToggleView();
+bool GunShown();      // on a boat or in a pickup's bed: the manual drive-by's button (features/driveby) is there too
+void ToggleGun();     // it: the gun's view with a gun in hand, and back
 // Android's UI thread: a finger on the right part of the screen turns the look in the cabin view; never takes the touch
 bool Touch(int type, int id, float x, float y);
 // The host's mission moves its partners (host-scenes, CS_FOLLOW): aboard with another player at the wheel the vehicle

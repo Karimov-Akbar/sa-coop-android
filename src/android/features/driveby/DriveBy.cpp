@@ -1,8 +1,10 @@
 #include "features/driveby/DriveBy.h"
 
 #include <algorithm>
+#include "features/driveby/DriveByIcon.h"
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -17,6 +19,9 @@
 #include "shared/ui/widgets/Widgets.h"
 
 namespace coop::driveby {
+
+bool (*aboardGun)() = nullptr;
+void (*onAboardGun)() = nullptr;
 
 namespace {
 
@@ -59,6 +64,21 @@ void* PassengerCar(void* me) {
     if (!me || !(Field<uint8_t>(me, kPedFlags) & 1)) return nullptr;
     void* car = Field<void*>(me, kPedVehicle);
     return car && Field<void*>(car, kDriver) != me ? car : nullptr;
+}
+int Ammo(void* me) {
+    int slot = Field<int8_t>(me, kWeaponSlot);
+    return slot >= 0 && slot < 13 ? Field<int32_t>(me, kWeapons + slot * kWeaponSize + 0x0C) : 0;  // its total
+}
+// Our car as its driver with a gun the driver shoots from it (one hand on the wheel: the Micro SMG, the MP5, the Tec-9,
+// the game's own driver's guns), as the Manual Driveby mods allow it: a car, a monster truck, a quad or a motorbike
+// (CVehicle's subclass 0x738: 0, 1, 2, 9), not the kart, the tank or the hovercraft.
+void* DriverCar(void* me) {
+    if (!me || !(Field<uint8_t>(me, kPedFlags) & 1)) return nullptr;
+    void* car = Field<void*>(me, kPedVehicle);
+    if (!car || Field<void*>(car, kDriver) != me) return nullptr;
+    int kind = Field<int32_t>(car, 0x738), model = Field<int16_t>(car, 0x32), w = Weapon(me);
+    if ((kind != 0 && kind != 1 && kind != 2 && kind != 9) || model == 571 || model == 432 || model == 539) return nullptr;
+    return (w == 28 || w == 29 || w == 32) && Ammo(me) > 0 ? car : nullptr;
 }
 CVector CamPlace() { return Field<CVector>(g_camera, kCamPlace); }
 constexpr int kPassengers = 0x5A8;  // CVehicle's passengers, 8 seats
@@ -114,15 +134,15 @@ void H_weaponMode(void* camera, int16_t mode, int16_t angle, int16_t distance) {
 // off, till we got out, and never looked out of a window (29.11, a video; its mode in the log was 18 all along; the
 // check of 26.11 was in a standing car). Nothing of the game moves that target back after the task either (CamControl
 // sets it on a change of mode), so a car camera (modes 3, 16, 18, 22) of ours as a passenger whose target is our player
-// gets the car, leaning out or not.
+// gets the car, leaning out or not. A driver's lean-out of the manual drive-by (06.12.2026) the same, online or not.
 bool g_leaning = false;
 void (*o_updateTarget)(void*) = nullptr;
 void H_updateTarget(void* camera) {
     o_updateTarget(camera);
     static auto cleanUp = game::Fn<void (*)(void*, void**)>("_ZN7CEntity19CleanUpOldReferenceEPPS_");
     static auto registerRef = game::Fn<void (*)(void*, void**)>("_ZN7CEntity17RegisterReferenceEPPS_");
-    void* me = net::Net().Online() ? Me() : nullptr;
-    void* car = me ? PassengerCar(me) : nullptr;
+    void* me = Me();
+    void* car = !me ? nullptr : net::Net().Online() && PassengerCar(me) ? PassengerCar(me) : g_leaning ? DriverCar(me) : nullptr;
     if (!car || !cleanUp || !registerRef) return;
     auto toCar = [&](void** slot) {
         cleanUp(me, slot);
@@ -143,11 +163,19 @@ void H_updateTarget(void* camera) {
 // turn to one of four sides"); with neither heard it stayed behind the car and did not show where the shot went
 // (29.11). The camera looks out of the side our lean-out shoots from (g_lookSide), and the shot goes along it
 // (Update).
+// In the manual drive-by those two buttons fire (a driver's as well): no side look of the game's, the camera is the
+// finger's (g_lookSide 0), and a driver's own drive-by of the game does not start from them.
 int g_lookSide = 0;  // -1 the left window, 1 the right one, 0 none
+bool g_manual = false;  // the manual drive-by is on (the swap-gun button in a car, 06.12.2026)
 bool (*o_lookLeft)(void*, bool) = nullptr;
 bool (*o_lookRight)(void*, bool) = nullptr;
-bool H_lookLeft(void* pad, bool driveBy) { return Shown() ? g_lookSide < 0 : o_lookLeft(pad, driveBy); }
-bool H_lookRight(void* pad, bool driveBy) { return Shown() ? g_lookSide > 0 : o_lookRight(pad, driveBy); }
+bool H_lookLeft(void* pad, bool driveBy) { return Shown() || g_manual ? g_lookSide < 0 : o_lookLeft(pad, driveBy); }
+bool H_lookRight(void* pad, bool driveBy) { return Shown() || g_manual ? g_lookSide > 0 : o_lookRight(pad, driveBy); }
+// The game's driver fires its own drive-by with them as well: CPad::GetCarGunFired answers 1 while widget 16 or 17 is
+// held for a player with rounds in a vehicle other than the fire truck and the SWAT van (REA 0x49C53C). In the manual
+// drive-by they are ours: the game's answer is no (no car of it has its own gun: DriverCar).
+int (*o_carGunFired)(void*, bool, bool) = nullptr;
+int H_carGunFired(void* pad, bool b1, bool b2) { return g_manual ? 0 : o_carGunFired(pad, b1, b2); }
 
 // the game's functions of the screen and the world, resolved in Install
 bool (*CalcScreen)(const CVector&, CVector*, float*, float*, bool, bool) = nullptr;  // CSprite::CalcScreenCoors
@@ -156,6 +184,43 @@ void** g_ignoreEntity = nullptr;  // CWorld::pIgnoreEntity: a line of sight pass
 void* (*GetPed)(int) = nullptr;
 void* (*GetVehicle)(int) = nullptr;
 int (*GetVehicleRef)(void*) = nullptr;
+
+// The follow camera of the manual drive-by (mode 18 on the car it shoots from) keeps its angle on the car. At speed
+// CCam::Process_FollowCar_SA swung it back behind the car (14.12) two ways (REA 0x45407C): its last places (+0x1B0 and
+// +0x1BC, the second for its distance) stay in the world while the car runs on, and it turns towards the way the car
+// goes by CARCAM_SET[row][10] times the speed across its look. So before it the two places go with the car (moved and
+// turned about it as the car since the last frame) and that factor of every row is 0 for the call; the car's speed stays
+// (its field of view and the push off people and things go by it). A finger turns the camera as the game lets it.
+void* g_heldCar = nullptr;     // the car of the manual drive-by (Update), or none
+void* g_followCar = nullptr;   // the car the camera was held on the last time, its place and heading then
+CVector g_followPos{};
+float g_followHeading = 0.0f;
+float* g_carcamSet = nullptr;  // CARCAM_SET: 7 rows of 15
+void (*o_followCar)(void*, const CVector*, float, float, float, bool) = nullptr;
+void H_followCar(void* cam, const CVector* target, float a, float b, float c, bool d) {
+    void* car = Field<void*>(cam, 0x1F8);  // CCam::CamTargetEntity
+    auto* m = car && car == g_heldCar && Field<uint16_t>(cam, 0x0E) == 18 ? Field<uint8_t*>(car, kMatrix) : nullptr;
+    if (!m || !g_carcamSet) {
+        g_followCar = nullptr;
+        return o_followCar(cam, target, a, b, c, d);
+    }
+    CVector pos = *(CVector*)(m + 0x30);
+    const CVector& f = *(CVector*)(m + 0x10);
+    float heading = std::atan2(-f.x, f.y);
+    if (g_followCar == car) {
+        float turn = std::remainder(heading - g_followHeading, 6.2831853f), sn = std::sin(turn), cs = std::cos(turn);
+        for (int at : {0x1B0, 0x1BC}) {
+            CVector& p = Field<CVector>(cam, at);
+            float rx = p.x - g_followPos.x, ry = p.y - g_followPos.y;
+            p = {pos.x + rx * cs - ry * sn, pos.y + rx * sn + ry * cs, p.z + pos.z - g_followPos.z};
+        }
+    }
+    float turnRate[7];
+    for (int i = 0; i < 7; ++i) turnRate[i] = g_carcamSet[i * 15 + 10], g_carcamSet[i * 15 + 10] = 0.0f;
+    o_followCar(cam, target, a, b, c, d);
+    for (int i = 0; i < 7; ++i) g_carcamSet[i * 15 + 10] = turnRate[i];
+    g_followCar = car, g_followPos = pos, g_followHeading = heading;
+}
 
 }  // namespace
 
@@ -175,6 +240,9 @@ void Install() {
     game::Hook("_ZN7CCamera18UpdateTargetEntityEv", (void*)H_updateTarget, (void**)&o_updateTarget);
     game::Hook("_ZN4CPad11GetLookLeftEb", (void*)H_lookLeft, (void**)&o_lookLeft);
     game::Hook("_ZN4CPad12GetLookRightEb", (void*)H_lookRight, (void**)&o_lookRight);
+    game::Hook("_ZN4CPad14GetCarGunFiredEbb", (void*)H_carGunFired, (void**)&o_carGunFired);
+    g_carcamSet = (float*)game::Addr("CARCAM_SET");
+    game::Hook("_ZN4CCam20Process_FollowCar_SAERK7CVectorfffb", (void*)H_followCar, (void**)&o_followCar);
 }
 
 namespace {
@@ -194,6 +262,72 @@ bool OnWidget(int id, float x, float y) {
     if (!w || !w[0x58]) return false;
     float x0 = Field<float>(w, 0x2C), y1 = Field<float>(w, 0x30), x1 = Field<float>(w, 0x34), y0 = Field<float>(w, 0x38);
     return x >= std::min(x0, x1) && x <= std::max(x0, x1) && y >= std::min(y0, y1) && y <= std::max(y0, y1);
+}
+
+// --- The manual drive-by, 06.12.2026, as the Manual Driveby mods of the mobile game do it (the passenger's and the
+// driver's): a tap on the swap-gun button in a car leans CJ out, and he shoots where the camera looks (the screen's
+// middle: any side, ahead and behind too, the task picks its animation by the point) while a window's button (16 or 17)
+// is held; the camera is the game's follow camera, turned by a finger. Another tap ends it.
+// The swap-gun button: CTouchInterface::LoadTouchControls names the widgets 0x80 bytes apart, "hud_swapgun" the 29th
+// (REA 0x4FDF14). In a car it shows the mod's drive-by picture: the widget's CSprite2d is at +0x10
+// (CTouchInterface::SetWidgetTexture), its RwTexture first. The game's texture is kept and put back on the way out. A
+// CWidget::SetTexture of the game's with another name puts ours through CSprite2d::Delete: ours has a reference of the
+// widget's own (RwTexture's refCount +0x64; its name +0x20, which SetTexture compares).
+constexpr int kSwapGun = 29;
+constexpr int kEnterExit = 0;  // the game's button into a car and out of it (CPad::GetExitVehicle)
+void* IconTexture() {
+    static void* made = nullptr;
+    static bool tried = false;
+    if (tried) return made;
+    tried = true;
+    static auto imageCreate = game::Fn<void* (*)(int, int, int)>("_Z13RwImageCreateiii");
+    static auto imageAlloc = game::Fn<void* (*)(void*)>("_Z21RwImageAllocatePixelsP7RwImage");
+    static auto imageDestroy = game::Fn<int (*)(void*)>("_Z14RwImageDestroyP7RwImage");
+    static auto rasterCreate = game::Fn<void* (*)(int, int, int, int)>("_Z14RwRasterCreateiiii");
+    static auto rasterFromImage = game::Fn<void* (*)(void*, void*)>("_Z20RwRasterSetFromImageP8RwRasterP7RwImage");
+    static auto rasterDestroy = game::Fn<int (*)(void*)>("_Z15RwRasterDestroyP8RwRaster");
+    static auto textureCreate = game::Fn<void* (*)(void*)>("_Z15RwTextureCreateP8RwRaster");
+    if (!imageCreate || !imageAlloc || !imageDestroy || !rasterCreate || !rasterFromImage || !rasterDestroy || !textureCreate)
+        return nullptr;
+    void* image = imageCreate(kIconSize, kIconSize, 32);
+    if (!image || !imageAlloc(image)) {
+        if (image) imageDestroy(image);
+        return nullptr;
+    }
+    int stride = Field<int32_t>(image, 0x10);  // RwImage: flags, width, height, depth, stride, then the pixels
+    auto* px = Field<uint8_t*>(image, 0x18);
+    for (int y = 0; y < kIconSize; ++y)
+        for (int x = 0; x < kIconSize; ++x) {
+            const uint8_t* in = kIcon + (y * kIconSize + x) * 2;
+            uint8_t* o = px + (size_t)y * stride + x * 4;  // RwRGBA
+            o[0] = o[1] = o[2] = in[0];
+            o[3] = in[1];
+        }
+    void* raster = rasterCreate(kIconSize, kIconSize, 32, 0x04 | 0x0500);  // rwRASTERTYPETEXTURE | rwRASTERFORMAT8888
+    bool set = raster && rasterFromImage(raster, image);
+    imageDestroy(image);
+    made = set ? textureCreate(raster) : nullptr;
+    if (!made && raster) rasterDestroy(raster);
+    if (made) {
+        strncpy((char*)made + 0x20, "hud_driveby", 31);
+        Field<uint32_t>(made, 0x60) = 0x3302;  // linear, clamped (as ui::Image)
+    }
+    return made;
+}
+void ShowIcon(bool on) {
+    static auto* widgets = (uint8_t* const*)game::Addr("_ZN15CTouchInterface10m_pWidgetsE");
+    static void* kept = nullptr;  // the game's texture while ours is shown
+    uint8_t* w = widgets ? widgets[kSwapGun] : nullptr;
+    void* mine = on || kept ? IconTexture() : nullptr;
+    if (!w || !mine) return;
+    void*& tex = Field<void*>(w, 0x10);
+    if (on && tex != mine) {
+        kept = tex, tex = mine;
+        ++Field<int32_t>(mine, 0x64);
+    } else if (!on) {
+        if (tex == mine) tex = kept, --Field<int32_t>(mine, 0x64);
+        kept = nullptr;  // put back, or the game set its own meanwhile
+    }
 }
 
 // A passenger changes its gun with a tap on the HUD's weapon, as on foot (the PC's wheel while it leans out, 27.10): in
@@ -262,7 +396,7 @@ bool AutoTarget(void* me, void* car, const CVector& from, const CVector& dir, CV
 // A tap on a window's button while it shoots ends it; in AUTO the other window's button changes the window.
 // The fingers go from Android's UI thread to the game's as events in their order: a tap shorter than a frame is not lost
 // (a state read once a frame missed it).
-enum : uint8_t { EV_PRESS, EV_DOWN, EV_MOVE, EV_UP };
+enum : uint8_t { EV_PRESS, EV_DOWN, EV_MOVE, EV_UP, EV_TOGGLE };
 struct Ev {
     uint8_t kind;
     int id;
@@ -307,6 +441,14 @@ void SetMode(Mode m) {
     g_mode = m;
     static const char* const kNames[] = {"off", "the window's nearest", "a target", "a free sight"};
     LOGI("Drive-by: %s, the %s window", kNames[m], g_side < 0 ? "left" : "right");
+}
+
+int g_fireId = -1;  // the finger on a window's button in the manual drive-by: it fires while it is down
+void SetManual(bool on) {
+    if (on == g_manual) return;
+    g_manual = on, g_fireId = -1;
+    if (on) SetMode(OFF), g_pressId = g_aimId = -1;
+    LOGI("Drive-by: manual %s", on ? "on" : "off");
 }
 
 // The way from the camera through that point of the screen. CSprite::CalcScreenCoors is the game's own projection, and a
@@ -480,6 +622,10 @@ bool Touch(int type, int id, float x, float y) {
     bool down = type == 2 && ui::TouchDown();
     bool onGun = down && OnWidget(kPlayerInfo, x, y);
     if (onGun) g_nextGunAsked = true;
+    if (down && g_open && OnWidget(kSwapGun, x, y)) {  // the manual drive-by's button: on, or off
+        Push(EV_TOGGLE, id, 0.0f, 0.0f);
+        return false;
+    }
     auto mine = std::find(g_uiFingers.begin(), g_uiFingers.end(), id);
     if (down && mine != g_uiFingers.end()) {  // its lift went to a window of ours: gone
         g_uiFingers.erase(mine);
@@ -525,10 +671,17 @@ void Update() {
     // window could not be shot from). Asked here after the frame, so for two: the next Clear leaves one.
     static auto heldDown = game::Fn<bool (*)(int, int)>("_ZN15CTouchInterface10IsHeldDownENS_9WidgetIDsEi");
     bool shown = Shown();
-    if (heldDown && shown) heldDown(kShootLeft, 2), heldDown(kShootRight, 2);
     void* me = Me();
     void* car = PassengerCar(me);
-    bool open = shown && !ui::w::Capturing();  // a window of ours over the game: nothing shoots under it
+    // The manual drive-by: a passenger's where the window's buttons work (shown), a driver's in its own car, online or
+    // not. Its button and its picture while it may be on, the window's buttons for a driver while it is on.
+    void* driverCar = g_camera && GetPedRef ? DriverCar(me) : nullptr;
+    void* manualCar = shown ? car : driverCar;
+    bool aboard = aboardGun && aboardGun();
+    if (heldDown && (manualCar || aboard)) heldDown(kSwapGun, 2);
+    if (heldDown && (shown || (g_manual && driverCar))) heldDown(kShootLeft, 2), heldDown(kShootRight, 2);
+    ShowIcon(manualCar || aboard);
+    bool open = (shown || driverCar || aboard) && !ui::w::Capturing();  // a window of ours over the game: nothing shoots under it
     g_open = open;
     std::vector<Ev> evs;
     {
@@ -541,26 +694,57 @@ void Update() {
     if (car)
         for (int i = 0; i < 8; ++i)
             if (Field<void*>(car, kPassengers + i * 8) == me) seatSide = i == 1 ? -1 : 1;  // the rear left seat: the left
-    if (!open) {  // out of the car, the gun put away, a window of ours: all over
+    if (!open || !manualCar) SetManual(false);  // out of the car, the gun put away, a window of ours
+    // The car's way out: while our lean-out runs the game's car task asks nothing about it and its button (widget 0) was
+    // gone, so nothing ended the drive-by but its own buttons (14.12: "the sight stays on and the car cannot be left"). The
+    // button is asked for here, and a touch on it ends the drive-by; the next touch leaves the car by the game's own way
+    // (CPad::GetExitVehicle: widget 0 touched, the pad's controls on).
+    static auto getPad = game::Fn<void* (*)(int)>("_ZN4CPad6GetPadEi");
+    static auto exitHeld = game::Fn<bool (*)(void*)>("_ZN4CPad14GetExitVehicleEv");
+    if ((g_manual || g_mode != OFF || g_active) && (car || driverCar) && heldDown && getPad && exitHeld) {
+        heldDown(kEnterExit, 2);
+        if (void* pad = getPad(0); pad && exitHeld(pad) && (g_manual || g_mode != OFF)) {
+            SetManual(false), SetMode(OFF);
+            g_pressId = g_aimId = -1;
+            LOGI("Drive-by: off for the way out of the car");
+        }
+    }
+    if (!open) {
         SetMode(OFF);
         g_pressId = g_aimId = -1;
     } else {
+        // In the manual drive-by a window's button fires while held and a finger on the screen turns the game's camera;
+        // the passenger's taps (a window's nearest, a target, a free sight) are for the passenger without it.
         for (const Ev& e : evs) switch (e.kind) {
-                case EV_PRESS: Press(e, seatSide); break;
-                case EV_DOWN: AimDown(e); break;
-                case EV_MOVE: AimMove(e); break;
+                case EV_TOGGLE:
+                    if (manualCar) SetManual(!g_manual);
+                    else if (aboard && onAboardGun) onAboardGun();
+                    break;
+                case EV_PRESS:
+                    if (g_manual) g_fireId = g_fireId < 0 ? e.id : g_fireId;
+                    else if (shown) Press(e, seatSide);
+                    break;
+                case EV_DOWN:
+                    if (!g_manual && shown) AimDown(e);
+                    break;
+                case EV_MOVE:
+                    if (!g_manual && shown) AimMove(e);
+                    break;
                 case EV_UP:
-                    if (e.id == g_pressId) Lift(e);
-                    else AimUp(e, me, car);
+                    if (e.id == g_fireId) g_fireId = -1;
+                    else if (e.id == g_pressId) Lift(e);
+                    else if (shown) AimUp(e, me, car);
                     break;
             }
-        if (g_aimId >= 0 && g_aimFollows) SetFree(me, car, g_aimX, g_aimY);  // the sight under the finger
+        if (!g_manual && g_aimId >= 0 && g_aimFollows) SetFree(me, car, g_aimX, g_aimY);  // the sight under the finger
     }
+    if (g_manual) car = manualCar;  // the car it shoots from: ours as its driver too
+    g_heldCar = g_manual ? car : nullptr;
     bool held = open && g_pressId >= 0 && NowMs() - g_pressMs > kTapMs;  // a window's button held: as before 04.12
     if (held) g_side = g_pressSide, SetMode(AUTO);
     CVector lockedAt{};
     if (g_mode == LOCK && !Locked(me, lockedAt)) LOGI("Drive-by: the target is down or gone"), SetMode(OFF);
-    bool want = g_mode != OFF && !regun;
+    bool want = (g_manual || g_mode != OFF) && !regun;
     if (regun) g_taskMs = 0;
     // For half a second after a lean-out the rest still runs: a script's task starts a frame or more after it is given,
     // and one given on a tap shorter than that started after the release with nothing left here to end it.
@@ -573,7 +757,22 @@ void Update() {
     CVector at{};
     bool firing = false;
     g_hasTarget = false;
-    if (want && cm && (g_mode == LOCK || g_mode == FREE)) {
+    if (want && cm && g_manual) {
+        // where the camera looks: the first thing under the screen's middle (our car and its riders passed through), else
+        // 60 m along; out of the window of its side, a little either way keeps the window; in the gun's range
+        CVector right = *(CVector*)cm, o = *(CVector*)(cm + 0x30);
+        if (!ScreenPoint(me, car, ui::ScreenW() * 0.5f, ui::ScreenH() * 0.5f, at)) at = Plus(from, front, 60.0f);
+        g_targetAt = at;
+        float lateral = Dot(Minus(at, o), right);
+        if (std::fabs(lateral) > 0.3f) g_side = lateral > 0.0f ? 1 : -1;
+        from = PedPos(me);
+        CVector d = Minus(at, from);
+        float n = Length(d);
+        if (n > 0.001f) front = {d.x / n, d.y / n, d.z / n};
+        if (n > kFreeRange) at = Plus(from, front, kFreeRange);
+        g_hasTarget = true;
+        firing = g_fireId >= 0;
+    } else if (want && cm && (g_mode == LOCK || g_mode == FREE)) {
         CVector right = *(CVector*)cm, fwd = *(CVector*)(cm + 0x10), up = *(CVector*)(cm + 0x20), o = *(CVector*)(cm + 0x30);
         at = g_mode == LOCK ? lockedAt
                             : Plus(Plus(Plus(o, right, g_freeLocal.x), fwd, g_freeLocal.y), up, g_freeLocal.z);
@@ -616,7 +815,7 @@ void Update() {
         firing = g_hasTarget || held;  // a tap's lean-out with nobody there aims only (no rounds thrown away)
     }
     g_leaning = want;
-    g_lookSide = want ? g_side : 0;
+    g_lookSide = want && !g_manual ? g_side : 0;
     g_firing = want && firing;
     g_dir = front;
     if (me && GetPedRef) {
@@ -641,10 +840,16 @@ bool AimDir(game::CVector& dir) {
 void Fill(proto::WireCommon& c) {
     void* me = Me();
     if (!g_active || !me || !g_camera) return;
-    c.pad.buttons |= proto::WirePad::B_RS1;  // as the PC's passenger aims (R1)
+    // A driver of the manual drive-by aims as the PC's driver does, looking left or right (L2, R2, the window of its
+    // side), which the copies take for a driver's drive-by along its camera (DriveByAsOwner): its way to the point
+    void* car = (Field<uint8_t>(me, kPedFlags) & 1) ? Field<void*>(me, kPedVehicle) : nullptr;
+    bool driver = car && Field<void*>(car, kDriver) == me;
+    c.pad.buttons |= driver ? (g_side < 0 ? proto::WirePad::B_LS2 : proto::WirePad::B_RS2)
+                            : proto::WirePad::B_RS1;  // as the PC's passenger aims (R1)
     if (g_firing) c.pad.buttons |= proto::WirePad::B_CIRCLE;  // and fires: not while it only aims
     c.cam.front = {g_dir.x, g_dir.y, g_dir.z};
     c.cam.sourceOffset = {0.0f, 0.0f, 0.6f};  // from our head: the copies' point is on our line of fire
+    if (driver) return;
     // As a PC owner's camera goes: the PC's copy starts its lean-out while its owner's camera still follows the car
     // (PassengerDriveBy refuses one already aiming from the car, MODE_AIMWEAPON_FROMCAR 55) and keeps it once it is 55;
     // with 55 from the start it never leaned out, with the follow camera all along it started over every frame (25.11)
@@ -654,16 +859,16 @@ void Fill(proto::WireCommon& c) {
 // The crosshair on the one shot at, or on the free sight's place (none without one: the middle of the screen is not where
 // a side's window shoots), and a ring round the game's button of the window it shoots from (a tap leaves no finger there)
 void Draw() {
-    if (!g_active || g_mode == OFF) return;
+    if (!g_active || (g_mode == OFF && !g_manual)) return;
     float x0, y0, x1, y1;
     bool on = false;
-    if (ui::GameWidget(g_side < 0 ? kShootLeft : kShootRight, x0, y0, x1, y1, &on) && on)
+    if (!g_manual && ui::GameWidget(g_side < 0 ? kShootLeft : kShootRight, x0, y0, x1, y1, &on) && on)
         ui::Ring((x0 + x1) * 0.5f, (y0 + y1) * 0.5f, std::max(x1 - x0, y1 - y0) * 0.6f, 0xFFFFDC50);
     CVector s;
     float sw = 0, sh = 0;
     if (!g_hasTarget || !CalcScreen || !CalcScreen(g_targetAt, &s, &sw, &sh, true, true)) return;
     float r = ui::ScreenH() * 0.035f;
-    uint32_t tint = g_mode == FREE ? 0xFFFFFFFF : 0xFFFF5A5A;  // a person or a car it holds on: red
+    uint32_t tint = g_mode == FREE || g_manual ? 0xFFFFFFFF : 0xFFFF5A5A;  // a person or a car it holds on: red
     if (void* t = ui::GameTexture("crosshair")) ui::Image(s.x - r, s.y - r, s.x + r, s.y + r, t, tint);
     else ui::Ring(s.x, s.y, r * 0.5f, tint);
 }

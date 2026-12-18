@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <utility>
 
 #include "common/api/protocol/Protocol.h"
@@ -37,7 +38,14 @@ constexpr int kSubclass = 0x738, kDriver = 0x5A0, kPassengers = 0x5A8, kMaxPasse
 constexpr int kAttachedTo = 0x150, kTurretOffset = 0x94C, kTurretSide = 0x958, kTurretRange = 0x95C;
 constexpr int kHealth = 0x6AC, kPedFlags1 = 0x585, kPedVehicle = 0x708, kRotation = 0x6C4, kAimRotation = 0x6C8;
 constexpr int kWeapons = 0x730, kWeaponSlot = 0x8DC, kModel = 0x32, kMatrix = 0x18;
+// CPed::m_pPlayerData with its flags (bit 3 m_bFreeAiming), the one locked onto (m_pTargetedObject)
+constexpr int kPlayerData = 0x540, kDataFlags = 0x48, kLockedOn = 0x8E0;
+constexpr uint16_t kFreeAiming = 8;
 constexpr int TYPE_HELI = 3, TYPE_PLANE = 4, TYPE_BOAT = 5;
+// what a ped stands on (CPed::m_pContactEntity 0x6F8 and m_standingOnEntity 0x6D8, the PC's 0x584 and 0x568: REA,
+// CTaskComplexEnterBoatAsDriver::CreateFirstSubTask 0x638FCC), its bIsStanding (bit 0 of 0x584); CPhysical's flags 0x64
+// (bSubmergedInWater 0x100)
+constexpr int kContact = 0x6F8, kStandingOn = 0x6D8, kPedFlags0 = 0x584, kPhysicalFlags = 0x64;
 // TheCamera of this build: the active camera's number 0x5F, the cameras from 0x178 (0x228 each, the mode at +0x0E:
 // CCamera::GetLookDirection), its target 0x938 and the entity a camera is tied to 0x940 with the point it looks at 0x920
 // (CCamera::TakeControlAttachToEntity), the player's weapon mode 0x80C (Using1stPersonWeaponMode); CPad: the controls off
@@ -88,6 +96,8 @@ struct Ride {
     bool seated = false;
     bool unseen = false;  // SET_CHAR_VISIBLE 0 on our CJ: hidden, or in the cabin view his own head is in
     CVector sit{}, rise{};  // there seated (or hidden), and where he stands up to shoot
+    bool standing = false;  // on a car's bed or roof where he stood (StoodOn)
+    bool aims = false;      // his free aim is up by us (AimByCamera)
 } g_ride;
 
 // G_PED_ATTACH of our player (the PC's ShareAboard): on, the vehicle, the place, the way it faces, its range, the gun
@@ -115,10 +125,29 @@ struct Cabin {
     float yaw = 0, pitch = 0;
     CVector eyes{};
 } g_cabin;
-std::atomic<bool> g_cabinTouch{false};  // the cabin view is on: a drag turns the look
-std::atomic<int> g_lookFinger{-1};
-std::atomic<int32_t> g_dragX{0}, g_dragY{0};
-float g_lastX = 0.0f, g_lastY = 0.0f;  // the UI thread's
+std::atomic<bool> g_cabinTouch{false};  // the cabin view or the gun's view is on: a drag turns the look
+// The fingers down on the screen's right part (the UI thread puts them, the game thread takes their moves). One that went
+// down on a button of the game's is not a look: the fire button held by one thumb while the other turns the look (14.12:
+// in the gun's view the look did not turn while it shot, the game turning it only by its left stick there).
+struct Finger {
+    int id = -1;
+    float x0 = 0, y0 = 0, x = 0, y = 0;  // where it went down, where it is
+    float dx = 0, dy = 0;                // its moves not yet taken
+    int8_t onButton = -1;                // the game thread's answer, -1 not asked yet
+};
+std::mutex g_fingersLock;
+Finger g_fingers[4];
+// the moves of the look's fingers since the last call, in pixels (game thread)
+void TakeDrag(float& dx, float& dy) {
+    dx = dy = 0;
+    std::lock_guard<std::mutex> lock(g_fingersLock);
+    for (Finger& f : g_fingers) {
+        if (f.id < 0) continue;
+        if (f.onButton < 0) f.onButton = ui::GameButtonAt(f.x0, f.y0, 4.0f) ? 1 : 0;
+        if (!f.onButton) dx += f.dx, dy += f.dy;
+        f.dx = f.dy = 0;
+    }
+}
 void CabinOn(int vehicle, const CVector& seat) {
     g_cabin = {true, 0.0f, 0.0f, CVector{seat.x, seat.y + 0.08f, seat.z + 0.62f}};
     const CVector& e = g_cabin.eyes;
@@ -132,9 +161,10 @@ void CabinLook(void* v) {
     g_cabin.yaw += (lr < 0.0f ? -1.0f : 1.0f) * lr * lr / 10000.0f * fov / 17.5f;
     g_cabin.pitch += (ud < 0.0f ? -1.0f : 1.0f) * ud * ud / 22500.0f * fov / 14.0f;
     // a whole screen's height dragged turns the look half round
-    float perPixel = 3.14159265f / std::max(ui::ScreenH(), 1.0f) / 100.0f;
-    g_cabin.yaw += (float)g_dragX.exchange(0) * perPixel;
-    g_cabin.pitch -= (float)g_dragY.exchange(0) * perPixel;
+    float perPixel = 3.14159265f / std::max(ui::ScreenH(), 1.0f), dx, dy;
+    TakeDrag(dx, dy);
+    g_cabin.yaw += dx * perPixel;
+    g_cabin.pitch -= dy * perPixel;
     g_cabin.yaw = std::remainder(g_cabin.yaw, 6.2831853f);
     g_cabin.pitch = std::clamp(g_cabin.pitch, -1.3f, 1.3f);
     float c = std::cos(g_cabin.pitch);
@@ -308,11 +338,33 @@ void Unseen(void* me, bool unseen) {
     g_ride.unseen = unseen;
     Cmd(0x0337).I(GetPedRef(me)).I(unseen ? 0 : 1).Run();  // SET_CHAR_VISIBLE
 }
+// ... and hidden again right before the render list is made, our update coming after the drawing: CCamera::CamControl shows
+// the player each frame in every mode but the first-person ones (REA 0x46BE34), and the legs of one hidden in a Stuntplane
+// hung under it (#199 of the PC mod)
+void (*o_renderList)() = nullptr;
+void H_renderList() {
+    if (void* me = g_ride.on && g_ride.unseen ? FindPlayerPed(-1) : nullptr) Field<uint64_t>(me, 0x28) &= ~(uint64_t)0x80;
+    o_renderList();
+}
 // the gun's view on a boat over his shoulder: the game's camera of one tied on with a weapon that aims
 // (MODE_AIMWEAPON_ATTACHED) in place of the gunner's first person the attach sets
 void AimOverShoulder() {
     uint16_t& mode = Field<uint16_t>(g_camera, kWeaponMode);
     if (mode == kModeHeliCannon) mode = kModeAimAttached;
+}
+// In the gun's view the gun points where the camera looks, as with the PC's aim button held, and the other games see it so
+// (Players' FillAim). The touch game aims a gun along the attached camera and draws its own white sight only while the
+// player's free-aim bit is up (REA: CTaskSimpleUseGun::AimGun, CHud::DrawCrossHairs), which it puts up itself while the
+// attack button is held on foot, in no case here (12.12.2026: no sight and no way to aim in a pickup's bed). A target
+// locked by a tap would take the gun off the sight: none here.
+void (*LockOn)(void*, void*) = nullptr;
+void AimByCamera(void* me, bool on) {
+    auto* data = Field<uint8_t*>(me, kPlayerData);
+    if (!data || (!on && !g_ride.aims)) return;
+    uint16_t& flags = Field<uint16_t>(data, kDataFlags);
+    flags = (uint16_t)(on ? flags | kFreeAiming : flags & ~kFreeAiming);
+    if (on && LockOn && Field<void*>(me, kLockedOn)) LockOn(me, nullptr);
+    g_ride.aims = on;
 }
 // seated he faces his seat's way: CPed::PositionAttachedPed holds a ped's heading within the turret's range, a player's not
 void FaceSeat(void* me, void* v) {
@@ -322,6 +374,20 @@ void FaceSeat(void* me, void* v) {
     const CVector& f = *(CVector*)(m + 0x10);
     float h = std::remainder(std::atan2(-f.x, f.y) + kTurn[g_ride.side & 3], 6.2831853f);
     Field<float>(me, kRotation) = Field<float>(me, kAimRotation) = h;
+}
+
+// The gun's view (MODE_AIMWEAPON_ATTACHED) turned by a finger: with the touch screen CCam::Process_AimWeapon turns it in
+// that mode by the left stick (widget 167) or a mouse alone (REA 0x45B4F0), a drag on the screen did nothing. The drag goes
+// to the active camera's angles (CCam +0x94 the heading, +0x84 the pitch: Process_AimWeapon's), as the cabin's look:
+// right turns right, down looks down; the game keeps its own limits on them.
+void GunLook() {
+    float dx, dy;
+    TakeDrag(dx, dy);
+    if (dx == 0.0f && dy == 0.0f) return;
+    uint8_t* cam = g_camera + kCams + g_camera[kCamActive] * kCamSize;
+    float perPixel = 3.14159265f / std::max(ui::ScreenH(), 1.0f) * (Field<float>(cam, 0x8C) / 70.0f);  // the FOV's zoom
+    Field<float>(cam, 0x94) = std::remainder(Field<float>(cam, 0x94) - dx * perPixel, 6.2831853f);
+    Field<float>(cam, 0x84) = std::clamp(Field<float>(cam, 0x84) - dy * perPixel, -1.3f, 1.3f);
 }
 
 void ApplyView(void* me, void* v, int vehicle) {
@@ -343,17 +409,53 @@ void ApplyView(void* me, void* v, int vehicle) {
         Cmd(0x02EB).Run();  // RESTORE_CAMERA_JUMPCUT: the gun's own view
     }
     Unseen(me, g_ride.hidden || (g_ride.air && g_cabin.on && CamMode() == kModeAttachCam));
-    g_cabinTouch = g_ride.air && g_cabin.on;
+    g_cabinTouch = (g_ride.air && g_cabin.on) || (!g_ride.air && !g_ride.seated && CamMode() == kModeAimAttached);
+    if (!g_ride.air && !g_ride.seated && CamMode() == kModeAimAttached) GunLook();
     HoldFire(g_ride.air || g_view == View::Behind);
     bool sit = g_ride.pose && (g_ride.air || g_view == View::Behind);  // in an aircraft he stays seated
     if (sit != g_ride.seated) Seat(me, sit);
     if (g_ride.seated) FaceSeat(me, v);
     players::HoldSeatOf(me, g_ride.seated ? g_ride.pose : 0);
+    AimByCamera(me, !g_ride.air && !g_ride.seated && g_ride.weapon && CamMode() == kModeAimAttached);
+}
+
+// The weapon swipe in the gun's view on a boat or a pickup's bed (the PC's SwitchGun, 08.12): the game switches nothing
+// for one tied on (CPlayerPed::ProcessWeaponSwitch returns at m_pAttachedTo, REA 0x5B7C38; it reads the swipe on the
+// weapon's icon, widget 160, by CPad::CycleWeaponRightJustDown and CycleWeaponLeftJustDown), and a gun put in his hand
+// while tied on lost its ammo at the detach (CPed::DettachPedFromEntity empties the gun in hand, then takes back the one
+// held at the attach with that one's ammo). So he is let go, takes the next gun (the pistols to the rifles with ammo, as
+// at the attach, or his fists) and is tied on again with it in the same frame.
+bool (*CycleRight)(void*) = nullptr;
+bool (*CycleLeft)(void*) = nullptr;
+void (*SetCurrentWeapon)(void*, int) = nullptr;
+
+void SwitchGun(void* me, int vehicle, int dir) {
+    int from = Field<int8_t>(me, kWeaponSlot), to = -1;
+    if (from < 0 || from > 12) from = 0;
+    for (int i = 1; i < 13 && to < 0; ++i) {
+        int s = (from + dir * i + 13) % 13;
+        int type = Field<int32_t>(me, kWeapons + s * 0x20), ammo = Field<int32_t>(me, kWeapons + s * 0x20 + 0x0C);  // CWeapon: type, total ammo
+        if (s == 0 || (type >= 22 && type <= 34 && ammo > 0)) to = s;
+    }
+    if (to < 0 || !SetCurrentWeapon) return;
+    int type = to == 0 ? 0 : Field<int32_t>(me, kWeapons + to * 0x20);
+    int h = GetPedRef(me);
+    uint8_t side = g_ride.seated ? g_ride.side : 0;
+    float range = g_ride.seated ? 0.0f : 360.0f;
+    Cmd(0x0465).I(h).Run();   // DETACH_CHAR_FROM_CAR: the gun of the attach back with its own ammo
+    SetCurrentWeapon(me, type);  // in hand now (the command only picks it for a player)
+    Cmd(0x0464).I(h).I(vehicle).F(g_ride.at.x).F(g_ride.at.y).F(g_ride.at.z).I(side).F(range).I(type).Run();  // ATTACH_CHAR_TO_CAR
+    if (!Field<void*>(me, kAttachedTo)) return;  // Update takes him off as from any other detach
+    AimOverShoulder();  // the attach set the gunner's first person again
+    g_ride.weapon = type;
+    Share(true, g_ride.car, g_ride.at, side, range, type, g_ride.hidden, g_ride.seated ? g_ride.pose : 0);
+    LOGI("Aboard: weapon %d in hand", type);
 }
 
 // off it standing: a seated one's root is lower than a standing one's and the detach leaves him where he is
 void StandForOff(void* me) {
     HoldFire(false);
+    AimByCamera(me, false);
     players::HoldSeatOf(me, 0);
     if (!g_ride.seated || !Field<void*>(me, kAttachedTo)) return;
     Field<CVector>(me, kTurretOffset) = g_ride.rise;
@@ -405,6 +507,35 @@ bool CanBoard(void* me) {
     return me && net::Net().Online() && !g_ride.on && !InVehicle(me) && !Field<void*>(me, kAttachedTo) &&
            Field<float>(me, kHealth) > 0.0f && !(pad && Field<uint16_t>(pad, kPadOff)) && !CutsceneOn();
 }
+// where our CJ stands, in the vehicle's axes (right, forward, up)
+CVector InAxes(void* me, void* v) {
+    const uint8_t* m = Mat(v);
+    CVector p = PosOf(me), c = PosOf(v);
+    CVector d{p.x - c.x, p.y - c.y, p.z - c.z};
+    auto dot = [&](int axis) { return d.x * *(float*)(m + axis) + d.y * *(float*)(m + axis + 4) + d.z * *(float*)(m + axis + 8); };
+    return {dot(0x00), dot(0x10), dot(0x20)};
+}
+// In a pickup's bed (the PC's #183, StandOn; cars and roofs left out 07.12): standing there, "Aboard" ties our CJ on it
+// where he stands, as aboard a boat (ATTACH_CHAR_TO_CAR: no collision with it, it carries him at any speed and turn, where
+// standing he slid off and threw the car about). Bobcat, Walton, Sandking, Sadler, Yosemite, Picador and the wrecked
+// Sadler: their beds lie behind the middle and 0.6-1.2 m under the cab's roof, the top of the collision box (CColModel's
+// max z at 0x14, as the PC's: REA, CColModel::CColModel 0x3C0BF8). Anywhere else the button is the boarding as before. He
+// falls off when it turns over or sinks (Update).
+void* StoodOn(void* me) {
+    if (!(Field<uint8_t>(me, kPedFlags0) & 1)) return nullptr;  // bIsStanding
+    static const int kPickups[] = {422, 478, 495, 543, 554, 600, 605};
+    for (int at : {kContact, kStandingOn}) {
+        void* e = Field<void*>(me, at);
+        if (!e || (Field<uint8_t>(e, kTypeStatus) & 7) != 2) continue;  // a vehicle
+        int model = Field<int16_t>(e, kModel);
+        bool pickup = std::find(std::begin(kPickups), std::end(kPickups), model) != std::end(kPickups);
+        void* col = pickup && GetColModel ? GetColModel(e) : nullptr;
+        if (!col || Wrecked(e) || !vehicles::KnownId(e) || !Mat(e)) return nullptr;
+        CVector o = InAxes(me, e);
+        return o.y < 0.0f && o.z - 1.0f <= Field<float>(col, 0x14) - 0.35f ? e : nullptr;  // his feet in the bed
+    }
+    return nullptr;
+}
 void* g_candidate = nullptr;  // looked for twice a second
 uint64_t g_lookedMs = 0;
 
@@ -422,6 +553,10 @@ void Install() {
     LineOfSight = Fn<decltype(LineOfSight)>("_ZN6CWorld18ProcessLineOfSightERK7CVectorS2_R9CColPointRP7CEntitybbbbbbbb");
     LookLR = Fn<int16_t (*)(void*)>("_ZN4CPad19LookAroundLeftRightEv");
     LookUD = Fn<int16_t (*)(void*)>("_ZN4CPad16LookAroundUpDownEv");
+    CycleRight = Fn<bool (*)(void*)>("_ZN4CPad24CycleWeaponRightJustDownEv");
+    CycleLeft = Fn<bool (*)(void*)>("_ZN4CPad23CycleWeaponLeftJustDownEv");
+    SetCurrentWeapon = Fn<void (*)(void*, int)>("_ZN4CPed16SetCurrentWeaponE11eWeaponType");
+    LockOn = Fn<void (*)(void*, void*)>("_ZN4CPed21SetWeaponLockOnTargetEP7CEntity");
     g_camera = (uint8_t*)game::Addr("TheCamera");
     g_modelInfos = (void**)game::Addr("_ZN10CModelInfo16ms_modelInfoPtrsE");
     g_cutscene = (const bool*)game::Addr("_ZN12CCutsceneMgr10ms_runningE");
@@ -429,21 +564,34 @@ void Install() {
         LOGE("Aboard: a part of the game is missing, no rides without a seat");
         FindPlayerPed = nullptr;
     }
+    game::Hook("_ZN9CRenderer19ConstructRenderListEv", (void*)H_renderList, (void**)&o_renderList);
 }
 
 void Update() {
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
     if (!me) return;
     if (!g_ride.on) {
-        if (NowMs() - g_lookedMs >= 500) g_lookedMs = NowMs(), g_candidate = CanBoard(me) ? Candidate(me) : nullptr;
+        if (NowMs() - g_lookedMs >= 500) {
+            g_lookedMs = NowMs();
+            void* under = CanBoard(me) ? StoodOn(me) : nullptr;
+            g_candidate = under ? under : CanBoard(me) ? Candidate(me) : nullptr;
+        }
         return;
     }
     void* v = RideVehicle();
     int handle = vehicles::HandleOf(g_ride.car);
-    if (!v || handle < 0 || Wrecked(v) || Field<void*>(me, kAttachedTo) != v || Field<float>(me, kHealth) <= 0.0f || CutsceneOn() ||
-        !net::Net().Online())
+    // on a car: off when it lies on its side or roof, or goes under water
+    bool thrown = g_ride.standing && v && ((Mat(v) && Field<float>(Mat(v), 0x28) < 0.3f) || (Field<uint32_t>(v, kPhysicalFlags) & 0x100));
+    if (!v || handle < 0 || Wrecked(v) || thrown || Field<void*>(me, kAttachedTo) != v || Field<float>(me, kHealth) <= 0.0f ||
+        CutsceneOn() || !net::Net().Online())
         return GetOff(me, v);
     ApplyView(me, v, handle);
+    // the weapon swipe in the gun's view (SwitchGun); CPad's own tests keep a script's hold on it and the pause
+    if (!g_ride.air && !g_ride.hidden && !g_ride.seated && g_view == View::Own && CycleRight && CycleLeft && GetPad) {
+        void* pad = GetPad(0);
+        int dir = pad && CycleRight(pad) ? 1 : pad && CycleLeft(pad) ? -1 : 0;
+        if (dir) SwitchGun(me, handle, dir);
+    }
 }
 
 // The world goes: the ride with it (the PC's OnGameShutdown)
@@ -500,9 +648,35 @@ bool BoardOn(void* me, void* v) {
 }
 }  // namespace
 
+namespace {
+// tied on the pickup whose bed he stands in, where he stands (StoodOn)
+bool StandOn(void* me, void* v) {
+    uint16_t id = vehicles::KnownId(v);
+    int handle = id ? vehicles::HandleOf(id) : -1;
+    if (handle < 0) return false;
+    CVector o = InAxes(me, v);
+    int gun = Weapon(me);
+    int weapon = gun >= 22 && gun <= 34 ? gun : 0;  // the pistols to the rifles, as on a boat
+    int h = GetPedRef(me);
+    Cmd(0x0464).I(h).I(handle).F(o.x).F(o.y).F(o.z).I(0).F(360.0f).I(weapon).Run();  // ATTACH_CHAR_TO_CAR
+    if (Field<void*>(me, kAttachedTo) != v) return false;
+    g_ride = {true, id, false, false, o, weapon, 0, 0, false, false, o, o};
+    g_ride.standing = true;
+    g_behindMs = 0;
+    Share(true, id, o, 0, 360.0f, weapon, false, 0);
+    chat::Add(TR("Вы держитесь за машину. Кнопка ручной стрельбы справа включает прицел, «Слезть» отпускает.",
+                 "You hold on to the vehicle. The manual aim button on the right brings up the sight, \"Get off\" lets go."),
+              0xFFC8C8C8);
+    LOGI("On vehicle %04X (model %d) where he stands: %.2f,%.2f,%.2f", id, Field<int16_t>(v, kModel), o.x, o.y, o.z);
+    return true;
+}
+}  // namespace
+
 void Board() {
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
-    if (CanBoard(me)) BoardOn(me, Candidate(me));
+    if (!CanBoard(me)) return;
+    if (void* under = StoodOn(me)) StandOn(me, under);
+    else BoardOn(me, Candidate(me));
 }
 
 bool BoardHostAircraft(void* v) {
@@ -533,6 +707,16 @@ void ToggleView() {
     LOGI("Aboard: the view %s", g_view == View::Behind ? "from behind" : g_ride.air ? "from the cabin" : "of the gun");
 }
 
+bool GunShown() { return g_ride.on && !g_ride.air && !g_ride.hidden; }
+
+void ToggleGun() {
+    void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
+    if (!GunShown() || !me) return;
+    ToggleView();
+    int handle = vehicles::HandleOf(g_ride.car);
+    if (g_view == View::Own && !g_ride.weapon && handle >= 0) SwitchGun(me, handle, 1);  // bare hands: his first gun
+}
+
 // Into an interior he is off it too, whoever sits at its wheel here: no aircraft or boat goes into one, and the driver's
 // copy may still sit at the wheel when the move's word comes, its game having taken him out. "Saint Mark's Bistro" moves
 // its pilot out of the Shamal to Liberty City, and the one aboard stayed tied to the plane's copy in the sky (#162, 25.11).
@@ -554,19 +738,25 @@ bool MovedByHost(bool indoors, bool toStart) {
 }
 
 bool Touch(int type, int id, float x, float y) {
+    std::lock_guard<std::mutex> lock(g_fingersLock);
     if (!g_cabinTouch) {
-        g_lookFinger = -1;
+        for (Finger& f : g_fingers) f = {};
         return false;
     }
+    Finger* f = nullptr;
+    for (Finger& one : g_fingers)
+        if (one.id == id) f = &one;
     if (type == 2) {  // down or moved
-        if (g_lookFinger < 0 && ui::TouchDown() && x > ui::ScreenW() * 0.4f) {
-            g_lookFinger = id, g_lastX = x, g_lastY = y;
-        } else if (id == g_lookFinger) {
-            g_dragX += (int32_t)((x - g_lastX) * 100.0f), g_dragY += (int32_t)((y - g_lastY) * 100.0f);
-            g_lastX = x, g_lastY = y;
+        if (!f && ui::TouchDown() && x > ui::ScreenW() * 0.4f) {
+            for (Finger& one : g_fingers)
+                if (one.id < 0 && !f) f = &one;
+            if (f) *f = {id, x, y, x, y, 0, 0, -1};
+        } else if (f) {
+            f->dx += x - f->x, f->dy += y - f->y;
+            f->x = x, f->y = y;
         }
-    } else if (type == 1 && id == g_lookFinger) {
-        g_lookFinger = -1;
+    } else if (type == 1 && f) {
+        *f = {};
     }
     return false;  // the game keeps its touches
 }

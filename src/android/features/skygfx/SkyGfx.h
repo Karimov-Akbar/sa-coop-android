@@ -12,8 +12,12 @@ namespace coop::skygfx {
 
 void Install();    // OnModLoad
 void Update();     // a frame of the game: the start reached it
+void Ran();        // the player quits the game from its menu: the start was fine, however short
 bool Bundled();    // its file is in this APK (the window's switch)
 bool Enabled();    // [skygfx] enabled
 void SetEnabled(bool on);  // saved; it comes or goes with the next start of the game
+bool FilterRuns();         // its colour filter works in this run of the game
+int Filter();              // the colour filter: 0 the phone's, 1 the PS2's, 2 the PC's, 3 none
+void SetFilter(int mode);  // saved, seen at once
 
 }  // namespace coop::skygfx

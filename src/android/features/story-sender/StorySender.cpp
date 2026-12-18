@@ -684,8 +684,9 @@ void HookClearWeapon(void* ped, int weapon) {
 // multiplier (CWanted of this build as the PC's: the multiplier at 0x14, the back-off bits at 0x1E, CWanted::Initialise),
 // the densities of people and cars, the cities our story opened (STAT_CITY_UNLOCKED)
 // clearWanted: the mission wiped its player's stars (CLEAR_WANTED_LEVEL), the partners' go too; stars: the level it set
-// (bit 7 no drop), 0xFF none
-void SendPolicy(bool force, bool clearWanted = false, uint8_t stars = 0xFF) {
+// (bit 7 no drop), 0xFF none; cityOnly: outside our mission, the last byte 1 (10.12, #190, with the PC's build 23): the
+// partners take the cities alone, their own rules stand (an old receiver reads no further than the military byte)
+void SendPolicy(bool force, bool clearWanted = false, uint8_t stars = 0xFF, bool cityOnly = false) {
     int32_t city = 0;
     Cmd(0x0652).I(181).Out(&city).Run();  // GET_INT_STAT STAT_CITY_UNLOCKED
     const uint8_t* wanted = FindPlayerWanted ? (const uint8_t*)FindPlayerWanted(-1) : nullptr;
@@ -700,9 +701,26 @@ void SendPolicy(bool force, bool clearWanted = false, uint8_t stars = 0xFF) {
     w.F32(std::clamp(g_carDensity ? *g_carDensity : 1.0f, 0.0f, 10.0f));
     w.U8(stars);
     w.U8(g_noMilitary && *g_noMilitary ? 1 : 0);  // Area 69's military zones off ("Black Project")
+    if (cityOnly) w.U8(1);
     if (!force && w.Buffer() == g_lastPolicy) return;
     g_lastPolicy = w.Buffer();
     net::Net().Send(proto::CH_RELIABLE, w);
+}
+
+// Outside our story mission the cities our story opened go to the partners all the same: their own world's level gave
+// them 4 stars out of Los Santos past our missions (#190). With our variables (a partner's ask, a join, a change), on a
+// partner's new world (G_RESYNC) and when the level changes; in our mission its own policy carries it.
+int g_citySent = -1;
+uint64_t g_cityCheckMs = 0;
+void SendCity(bool force) {
+    auto& s = net::Net();
+    if (!s.Online() || !s.IsHost() || g_m.active) return;
+    int32_t city = -1;
+    Cmd(0x0652).I(181).Out(&city).Run();  // GET_INT_STAT STAT_CITY_UNLOCKED
+    if (city < 0 || (!force && city == g_citySent)) return;
+    g_citySent = city;
+    SendPolicy(true, false, 0xFF, true);
+    LOGI("Our city level %d to the partners (no mission of ours)", city);
 }
 
 // ---- the mission's lines (CAudioEngine's mission audio slots, from the mission's commands): the partners load the same
@@ -1341,6 +1359,7 @@ void SendVars() {
     net::Net().Send(proto::CH_BULK, w);
     g_varsSum = sum;
     LOGI("Our story's %u variables to the partners", n);
+    SendCity(true);
 }
 uint32_t VarsSum() {
     uint32_t sum = 0;
@@ -1355,7 +1374,7 @@ void BringPartners() {
     void* me = FindPlayerPed(-1);
     if (!me) return;
     CVector p = Pos(me);
-    int8_t area = Field<int8_t>(me, kArea);
+    int8_t area = game::PlayerArea(me);
     std::vector<uint8_t> away;
     for (auto& [id, peer] : s.Peers()) {
         if (id == s.MyId()) continue;
@@ -1384,14 +1403,14 @@ void SendFollow(const Moved& m) {
     Writer w(proto::G_CUTSCENE);
     w.U8(CS_FOLLOW);
     w.Str("", 32);
-    w.I32(Field<int8_t>(me, kArea));
+    w.I32(game::PlayerArea(me));
     w.Vec({p.x, p.y, p.z});
     w.Vec({m.from.x, m.from.y, m.from.z});
     w.I8(m.fromArea);
     w.F32(Field<float>(me, kRotation));
     w.U8(0);  // to everyone
     net::Net().Send(proto::CH_RELIABLE, w);
-    LOGI("The mission moved us %.0f m (area %d to %d): the partners come along", Dist(p, m.from), m.fromArea, Field<int8_t>(me, kArea));
+    LOGI("The mission moved us %.0f m (area %d to %d): the partners come along", Dist(p, m.from), m.fromArea, game::PlayerArea(me));
 }
 
 void TakeBaseline() {  // the blips there now are not the mission's or the job's
@@ -1775,7 +1794,7 @@ void Update() {
     if (g_m.active) {
         // moved by the mission: a jump behind its fade or a cutscene (a door's jump is the game's own, unfaded by a script)
         CVector p = Pos(me);
-        int8_t area = Field<int8_t>(me, kArea);
+        int8_t area = game::PlayerArea(me);
         if (g_hasLast && (Dist(p, g_lastPos) > 30.0f || area != g_lastArea) && (g_scriptBlack || cs || now - g_cutsceneEndMs < 3000) &&
             !g_moved.pending)
             g_moved = {true, g_lastPos, g_lastArea};
@@ -1797,6 +1816,7 @@ void Update() {
         // not MAIN's -1) started the PC partner's first arcade game, which kept it out of the host's cutscenes (23.11)
         bool quiet = Hosting() && !OwnMission() && (!g_scriptsCounted || g_scriptFrames - g_worldFrame >= kVarsAfterFrames);
         if (quiet && g_varsAt && now >= g_varsAt) g_varsAt = 0, SendVars();
+        if (Hosting() && now - g_cityCheckMs >= 1000) g_cityCheckMs = now, SendCity(false);
         if (quiet && now - g_varsCheckMs >= kVarsCheckMs) {  // a save loaded, a side job's progress: when they change
             g_varsCheckMs = now;
             if (VarsSum() != g_varsSum) SendVars();
@@ -1867,6 +1887,8 @@ void Clear() {
     g_moved = {};
     g_varsAt = 0, g_varsSum = 0;
     g_sentScreen = 0xFF;
+    g_citySent = -1;
+    g_cityCheckMs = 0;
 }
 
 void OnPeerJoin(uint8_t) {
@@ -1944,6 +1966,7 @@ uint16_t ObjectId(void* object) {
 
 void OnPeerResync(uint8_t) {  // its game started over: our objects again (its copies of the old ones are gone)
     if (!Hosting() || !FindPlayerPed(-1)) return;
+    SendCity(true);
     for (auto& [id, no] : g_objs)
         if (GetObject(no.handle) == no.obj) SendObject(proto::G_OBJ_CREATE, id, no);
     ResendScene();

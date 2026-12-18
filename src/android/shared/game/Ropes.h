@@ -20,4 +20,13 @@ void Remove(uint8_t* rope);              // CRope::Remove: its hook too
 void Release(uint8_t* rope);             // CRope::ReleasePickedUpObject: what it carries let go
 bool CraneWorked();                      // our player works a crane
 
+// A car on a magnet (REA 13.12: CRope::Update's pick up 0x4B8A24, CRope::PickUpObject): CPhysical's flags +0x64 (the PC's
+// +0x40) with bit 31 bCarriedByRope, which the pick up of CRope::Update sets and ReleasePickedUpObject clears, and bit 29
+// bRenderScorched (a burnt-out car is never picked up); CVehicle::bWinchCanPickMeUp is bit 4 of the byte 0x56D (the PC's
+// 0x42D: WINCH_CAN_PICK_VEHICLE_UP). A winch of its own: 0x60 of the byte 0x61A.
+constexpr int PHYSICAL_FLAGS = 0x64;
+constexpr uint32_t CARRIED_BY_ROPE = 0x80000000u, SCORCHED = 1u << 29;
+void PickUp(uint8_t* rope, void* thing);  // CRope::PickUpObject, marked as CRope::Update's own pick up marks it
+bool MayPickUp(void* vehicle);            // as CRope::Update asks: a mission lets it, not burnt out, no winch of its own
+
 }  // namespace coop::game::ropes

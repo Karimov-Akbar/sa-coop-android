@@ -40,6 +40,7 @@ void (*missionTune)(uint16_t) = nullptr;
 void (*cameraTaken)() = nullptr;
 bool (*missionThread)(void*) = nullptr;
 bool (*joinedValet)() = nullptr;
+bool (*ownStoryStart)(void* script) = nullptr;
 void (*noteThread)() = nullptr;
 void* (*storyMission)() = nullptr;
 uint16_t (*objectId)(void*) = nullptr;
@@ -396,6 +397,9 @@ constexpr Spot kSpots[] = {
     {"mansio2", 0x5F52, 0x09ED, 0, false},
     {"mansio2", 0x9221, 0x09ED, 0x9280, false},
     {"mansio2", 0x95FC, 0x09ED, 0, false},
+    // its two lifts go up to the deck under the Hydra on them once its player sits in it, a partner's too (#203 of the PC mod)
+    {"mansio2", 0x38C1, 0x00DB, 0, false},  // IS_CHAR_IN_CAR $PLAYER
+    {"mansio2", 0x39BB, 0x00DB, 0, false},
 };
 // "Deconstruction" (garag2 here, decon on the PC) breaks a cabin by the car of its player only: the players with a car
 // take the mission's check in turns, a pass each (the PC's DeconTurn)
@@ -571,9 +575,11 @@ bool CraneMove(void* script, int op) {
     return !strncasecmp(name, "crane", 5) && name[5] >= '1' && name[5] <= '3';
 }
 
-// Our ropes for the others (ENV_ROPE, the PC's HostRopes): each on a vehicle of ours (a helicopter's winch) or on an
-// object of ours they follow (a crane's part), with its length: at once on a change, again every 2 s at rest. a: u16 the
-// holder's net id, bit 16 a vehicle, the type in bits 20-22; b: the length's float.
+// Our ropes for the others (ENV_ROPE, the PC's SendRopes): each on a vehicle with a winch (a helicopter's, ours or a
+// copy: where our mission put a winch, whoever flies it, the PC's #202) or on an object of ours they follow (a crane's
+// part), with its length: at once on a change, again every 2 s at rest. a: u16 the holder's net id, bit 16 a vehicle,
+// the type in bits 20-22; b: the length's float. Another game takes the length only from the vehicle's owner, its pilot
+// (host-commands; the pilot's own game says it there).
 constexpr int32_t kRopeVehicle = 1 << 16;
 struct RopeSeen {
     float length = -1.0f;
@@ -594,7 +600,7 @@ void HostRopes() {
         uint8_t kind = Field<uint8_t>(holder, 0x5A) & 7;  // CEntity's type: 2 a vehicle, 4 an object
         if (kind == 2) {
             uint16_t id = vehicles::KnownId(holder);
-            if (!id || !vehicles::OwnedByUs(id) || type > 3) continue;  // a copy's, or a winch past its two bits
+            if (!id || type > 3) continue;  // not networked, or a winch past its two bits
             key = id | kRopeVehicle;
         } else if (uint16_t id = kind == 4 && objectId ? objectId(holder) : 0) {
             key = id;
@@ -752,6 +758,12 @@ bool g_forwardOnly = false;
 
 int8_t Watch(void* script, int op, Handler orig) {
     if (CollectParameters && Guard(script, op)) return 0;
+    // a story trigger's CAN_PLAYER_START_MISSION decided by the command, its thread known here (the PC's, 09.12)
+    if ((op & 0x7FFF) == 0x03EE && ownStoryStart && ownStoryStart(script)) {
+        CollectParameters(script, 1);  // the player, as the handler takes it
+        UpdateCompareFlag(script, 0);
+        return 0;
+    }
     auto& s = net::Net();
     if (g_asking || !s.Online()) return orig(script, op);
     bool gate = (op == 0x0471 || op == 0x00FE) && Named(script, "apgate");
@@ -904,13 +916,54 @@ void TruckBlipAgain(void* script) {
     LOGI("Trucking: its drop's blip was set again over a live one: the old one removed");
 }
 
+// The gym machines (GYMBIKE, GYMBENC, GYMDUMB, GYMTREA of scriptv1.img) let their player go when their touch button is
+// down and their menu has been up more than 20 frames ($40324 here, the PC's $34856: one more at each WAIT 0), 0.67 s at
+// the 30 frames a second the game is made for. At hundreds of frames the button that got the player on was still down
+// and he got off at once, the menu never seen (the PC's #191, 13.12; a phone at 90-120 frames makes it 0.2 s). The count
+// follows the time since the menu came up, as at 30 frames a second, never more than the frames themselves.
+constexpr uint16_t kGymMenuFrames = 40324;
+void GymMenuFrames(void* script, int op, const uint8_t* at) {
+    static auto* space = (uint8_t*)game::Addr("_ZN11CTheScripts11ScriptSpaceE");
+    static auto* timeMs = (const uint32_t*)game::Addr("_ZN6CTimer22m_snTimeInMillisecondsE");
+    static uint32_t since = 0;
+    op &= 0x7FFF;
+    if ((op != 0x0004 && op != 0x0008) || !at || at[0] != 0x02 || at[1] != (kGymMenuFrames & 0xFF) ||
+        at[2] != (kGymMenuFrames >> 8) || !space || !timeMs || strncasecmp((const char*)script + 0x10, "gym", 3))
+        return;
+    if (op == 0x0004) {  // SET_VAR_INT $40324 0: the menu comes up
+        since = *timeMs;
+        return;
+    }
+    int32_t& frames = Field<int32_t>(space, kGymMenuFrames);  // ADD_VAL_TO_INT_VAR $40324 1
+    frames = std::min(frames, (int32_t)((*timeMs - since) * 30 / 1000));
+}
+
 void* g_running = nullptr;  // the script whose command runs now
+// "Mike Toreno" (DRIV3): out of the airport the mission gives its player three stars, waits till it sees one and sends
+// him on to the Pleasure Domes once they are gone. With the game's "never wanted" cheat on no star comes
+// (CWanted::SetWantedLevel) and it stood there for good, in a game of one's own as well: the red marker gone, its mark
+// left on the map (16.12). That IS_WANTED_LEVEL_GREATER 0 is answered yes until the next stop is given (116@, the PC's
+// 108@): the lines after it find no stars and give it.
+constexpr uint32_t kTorenoStars = 0x1B2284 - 0x1AEDC6;
+void TorenoStars(void* script, int op, const uint8_t* at) {
+    if (op != 0x010F || !at || !Field<uint8_t>(script, kIsMission) || Rel(script, at) != kTorenoStars || !Named(script, "driv3"))
+        return;
+    uint8_t& yes = Field<uint8_t>(script, kCond);  // of an IF with this one condition
+    const int32_t* given = LocalVar ? LocalVar(script, 116) : nullptr;
+    if (yes || !given || *given) return;
+    yes = 1;
+    LOGI("Mike Toreno gave its stars and none came (the \"never wanted\" cheat?): it goes on without them");
+}
+
 int8_t OnCommand(void* script, int op, Handler orig) {
     void* outer = g_running;
     g_running = script;
     g_noVariableOf = nullptr;
     if ((op & 0x7FFF) == 0x018A && Field<uint8_t>(script, kIsMission) && Named(script, "truck")) TruckBlipAgain(script);
+    const uint8_t* params = Field<const uint8_t*>(script, kIp);
     int8_t r = Watch(script, op, orig);
+    GymMenuFrames(script, op, params);
+    TorenoStars(script, op, params);
     g_running = outer;
     if (std::exchange(g_noVariableOf, nullptr) == script && g_orig[0]) {
         LOGW("Script %.8s reads command %04X with no variable where it needs one: ended", (const char*)script + 0x10, op & 0x7FFF);

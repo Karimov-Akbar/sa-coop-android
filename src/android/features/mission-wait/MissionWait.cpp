@@ -1,6 +1,7 @@
 #include "features/mission-wait/MissionWait.h"
 
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
@@ -32,6 +33,7 @@ namespace radar = game::radar;
 
 enum : uint8_t { PW_AT = 1 };
 constexpr int kFlags1 = 0x585, kHealth = 0x6AC, kArea = 0x4B, kMatrix = 0x18;  // CPed: bInVehicle bit 0 of 0x585
+constexpr int kIntelligence = 0x538;  // CPed::m_pIntelligence
 struct Area {
     float x1 = 0, y1 = 0, x2 = 0, y2 = 0, z = 0;
 };
@@ -181,6 +183,22 @@ bool HookCanStart(void* player) {
     return PartnersAtMarker(player);
 }
 
+// A thread of main.scm's main part, where the story's mission triggers run (the PC's StoryThread): not a mission (0x12C)
+// nor an external script (0x117), its command in the main part; with the command outside the script space altogether
+// (a guess: something that moved it) by the thread itself, one of the game's own (CTheScripts::ScriptsArray, 96 of 0x130:
+// the symbol's size). CTheScripts::ScriptSpace is 339000 bytes here (its symbol's size).
+constexpr uint32_t kScriptSpaceSize = 339000, kThreadSize = 0x130;
+bool StoryThread(void* script) {
+    if (Field<uint8_t>(script, 0x12C) || Field<uint8_t>(script, 0x117)) return false;  // a mission, an external script
+    static uint8_t* space = (uint8_t*)game::Addr("_ZN11CTheScripts11ScriptSpaceE");
+    static int32_t* mainSize = (int32_t*)game::Addr("_ZN11CTheScripts14MainScriptSizeE");
+    static uint8_t* threads = (uint8_t*)game::Addr("_ZN11CTheScripts12ScriptsArrayE");
+    if (!space || !mainSize) return false;
+    uint8_t* ip = Field<uint8_t*>(script, 0x20);
+    if (ip >= space && ip < space + kScriptSpaceSize) return ip < space + *mainSize;
+    return threads && (uint8_t*)script >= threads && (uint8_t*)script < threads + 96 * kThreadSize;
+}
+
 void SendWait(bool waiting, bool goal = false) {
     Writer w(proto::G_MISSION_WAIT);
     w.U8(waiting ? 1 : 0);
@@ -303,6 +321,42 @@ void Install() {
     game::Hook("_ZN10CPlayerPed21CanPlayerStartMissionEv", (void*)HookCanStart, (void**)&o_canStart);
 }
 
+// CAN_PLAYER_START_MISSION (03EE) of a story trigger, decided by the command, whose thread is known there (the PC's
+// StartOfOwnStory, 09.12). HookCanStart takes the thread from the script hook (game::CurrentScript) and its command's
+// place in the script space, and on the PC in one partner's game that check did not hold: his own game started the story
+// mission every time he stood in a start point (08.12, three times of three). Another plugin running the scripts past
+// the hook or a moved script space were the guesses there; the log here tells both. The host: the game's own no stays
+// its own, as does a yes with every partner at the marker, the rest waits for them. A partner: the host's game starts the
+// story, never its own.
+bool OwnStoryStart(void* script) {
+    auto& s = net::Net();
+    if (!script || !s.Online() || (sideThread && sideThread((const char*)script + 0x10)) || !StoryThread(script)) return false;
+    void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
+    if (!me) return false;
+    std::string name((const char*)script + 0x10, strnlen((const char*)script + 0x10, 8));
+    static bool hookTold = false, spaceTold = false;
+    if (game::CurrentScript() != script && !hookTold) {
+        hookTold = true;
+        LOGW("Start point: thread %s runs past the mod's script hook: its trigger is decided by the command", name.c_str());
+    }
+    static uint8_t* space = (uint8_t*)game::Addr("_ZN11CTheScripts11ScriptSpaceE");
+    if (uint8_t* ip = Field<uint8_t*>(script, 0x20); !spaceTold && space && (ip < space || ip >= space + kScriptSpaceSize)) {
+        spaceTold = true;
+        LOGW("Start point: thread %s runs at %p, outside the game's script space", name.c_str(), (void*)ip);
+    }
+    if (s.IsHost()) {
+        if (!o_canStart || !o_canStart(me) || PartnersAtMarker(me)) return false;  // the handler asks the game as ever
+    } else {
+        static std::string toldName;
+        static uint64_t toldMs = 0;
+        if (name != toldName || NowMs() - toldMs > 60000) {
+            toldName = name, toldMs = NowMs();
+            LOGI("Start point: our own trigger (%s) does not start the mission, the host's game does", name.c_str());
+        }
+    }
+    return true;
+}
+
 int ObjectiveAnswer(uint16_t op, const int32_t* p) {
     bool d3 = op >= 0x00FE && op <= 0x0103, d2 = op >= 0x00EC && op <= 0x00F1;
     auto& s = net::Net();
@@ -316,8 +370,13 @@ int ObjectiveAnswer(uint16_t op, const int32_t* p) {
     CVector pos = PosOf(car ? car : me);
     if (std::fabs(pos.x - at.x) >= f[d3 ? 4 : 3] || std::fabs(pos.y - at.y) >= f[d3 ? 5 : 4] || (d3 && std::fabs(pos.z - at.z) >= f[6]))
         return -1;  // not there: the game's own answer
+    // A swimmer cannot stand and wait: under water his breath is shorter than the wait. "Amphibious Assault" shows the next
+    // checkpoint of its tunnel only once he has passed a marker there (the PC's #208).
+    static auto swimTask = game::Fn<void* (*)(const void*)>("_ZNK16CPedIntelligence11GetTaskSwimEv");
+    void* mind = Field<void*>(me, kIntelligence);
+    if (mind && swimTask && swimTask(mind)) return -1;
     std::vector<uint8_t> coming;
-    int8_t mine = Field<int8_t>(me, kArea);
+    int8_t mine = game::PlayerArea(me);
     for (auto& [id, peer] : s.Peers()) {
         float x, y, z;
         int8_t area;
@@ -357,7 +416,7 @@ void StartNow() {
     // long enough for one brought over to get there (the PC's 30 s)
     g_goArea = g_waitArea, g_goUntil = NowMs() + 30000;
     CVector p = PosOf(me);
-    int8_t area = Field<int8_t>(me, kArea);
+    int8_t area = game::PlayerArea(me);
     Writer w(proto::G_CUTSCENE);
     w.U8(CS_FOLLOW);
     w.Str("", 32);
@@ -413,11 +472,11 @@ void Draw() {
         if (g_waitSent) {
             line = names.empty() ? std::string(TR("Ждём напарников", "Waiting for your partners"))
                                  : Format(TR("Ждём %s", "Waiting for %s"), names.c_str());
-            if (!g_waitAway.empty()) line += TR(". Начать сразу: меню SA:COOP", ". To start now: the SA:COOP menu");
+            if (!g_waitAway.empty()) line += TR(". Начать сразу: кнопка справа", ". To start now: the button on the right");
         } else {
             line = names.empty() ? std::string(TR("Ждём напарников у цели", "Waiting for your partners at the objective"))
                                  : Format(TR("Ждём %s у цели", "Waiting for %s at the objective"), names.c_str());
-            line += TR(". Не ждать: меню SA:COOP", ". Not to wait: the SA:COOP menu");
+            line += TR(". Не ждать: кнопка справа", ". Not to wait: the button on the right");
         }
         float W = ui::ScreenW(), H = ui::ScreenH(), size = 0.032f, lh = ui::LineHeight(size);
         float w = ui::TextWidth(line, size) + lh, y = H * 0.18f;

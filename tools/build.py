@@ -35,8 +35,17 @@ LINK = ["-shared", "-Wl,--gc-sections", "-Wl,--build-id=sha1", "-Wl,-z,max-page-
 
 # src/common (NatTraversal's HTTP is the mod's JNI, shared/platform/http), and ENet with its POSIX socket layer
 COMMON = ["src/common/lib/log/Log.cpp", "src/common/lib/util/Util.cpp", "src/common/lib/ini/Ini.cpp",
-          "src/common/api/net/Net.cpp", "src/common/api/nat-traversal/NatTraversal.cpp"]
-ENET = [f"third_party/enet/{f}.c" for f in ("callbacks", "compress", "host", "list", "packet", "peer", "protocol", "unix")]
+          "src/common/api/net/Net.cpp", "src/common/api/net/Kex.cpp", "src/common/lib/crypto/Crypto.cpp", "src/common/api/nat-traversal/NatTraversal.cpp",
+          "src/common/api/lobby/Lobby.cpp", "src/common/lib/save/SaveTitle.cpp",
+          "src/common/api/nat-traversal/JoinWay.cpp", "src/common/api/nat-traversal/PacketShapes.cpp",
+          "src/common/api/nat-traversal/TcpWay.cpp", "src/common/api/nat-traversal/TracePath.cpp",
+          "src/common/api/nat-traversal/ZtLink.cpp", "src/common/api/nat-traversal/ZtWay.cpp"]
+# The core of ZeroTier One 1.16.2 (node/, MPL 2.0), taken as the PC's build takes it (see its tools/build.py): the
+# joiner's way to a host whose packets its network keeps out (common/api/nat-traversal/ZtLink.h), no ZT_SDK
+ZT = "third_party/zerotier"
+ZT_INC = [f"{ZT}/include", f"{ZT}/ext/prometheus-cpp-lite-1.0/core/include",
+          f"{ZT}/ext/prometheus-cpp-lite-1.0/simpleapi/include", f"{ZT}/ext"]
+ENET =[f"third_party/enet/{f}.c" for f in ("callbacks", "compress", "host", "list", "packet", "peer", "protocol", "unix")]
 ENET_DEFS = ["-DHAS_FCNTL=1", "-DHAS_POLL=1", "-DHAS_GETADDRINFO=1", "-DHAS_GETNAMEINFO=1", "-DHAS_INET_PTON=1",
              "-DHAS_INET_NTOP=1", "-DHAS_MSGHDR_FLAGS=1", "-DHAS_SOCKLEN_T=1"]
 
@@ -73,8 +82,13 @@ def parse_depfile(text: str):
     return files
 
 
-def needs_rebuild(obj: Path, dep: Path, src: Path) -> bool:
+def needs_rebuild(obj: Path, dep: Path, src: Path, cmd: list) -> bool:
     if not obj.exists() or not dep.exists():
+        return True
+    # the command of its last compile: a changed flag is a new object too (12.12, the PC's build: a define dropped from
+    # its flags stayed in the objects for 17 test builds, since neither their sources nor their headers changed)
+    stamp = obj.with_suffix(".flags")
+    if not stamp.exists() or stamp.read_text(encoding="utf-8") != " ".join(cmd):
         return True
     t = obj.stat().st_mtime
     if src.stat().st_mtime > t:
@@ -89,6 +103,14 @@ def needs_rebuild(obj: Path, dep: Path, src: Path) -> bool:
     return False
 
 
+def MOD_OF_OTHERS(out, sources):
+    return {"out": out, "sources": sources + ["third_party/aml/mod/logger.cpp"],
+            "includes": ["third_party/mods/common", "third_party/mods/sautils", "third_party/aml", "third_party/aml/mod"],
+            # as ndk-build builds them: no RTTI (SAUtils' interface has virtuals nobody defines), no exceptions
+            "defines": ["-DNDEBUG", "-fvisibility=default", "-fno-rtti", "-fno-exceptions"], "libs": ["-llog", "-ldl"],
+            "ldflags": ["-static-libstdc++", "-Wl,--exclude-libs,ALL"]}
+
+
 def targets():
     return {
         # The loader: plain C and libc only, see Loader.c. libVendor_mpg123.so is a dependency for the linker's sake
@@ -100,14 +122,36 @@ def targets():
         # The server inside the mod (the phone hosts): the PC's src/server, built with its own include folders as on
         # the PC; the mod reaches it by server/app/embed/Embed.h.
         "mod": {"out": "libcoop.so",
-                "sources": glob("src/android", "**/*.cpp") + glob("src/server", "**/*.cpp") + COMMON + ENET,
-                "includes": ["src", "src/android", "third_party/aml", "third_party/enet/include"],
-                "includes_for": {"src/server/": ["src", "src/server", "third_party/enet/include"]},
+                "sources": glob("src/android", "**/*.cpp") + glob("src/server", "**/*.cpp") + COMMON + ENET
+                           + glob(f"{ZT}/node", "*.cpp") + [f"{ZT}/osdep/OSUtils.cpp"],
+                "includes": ["src", "src/android", "third_party/aml", "third_party/enet/include", f"{ZT}/include", ZT],
+                "includes_for": {"src/server/": ["src", "src/server", "third_party/enet/include", f"{ZT}/include", ZT],
+                                 f"{ZT}/": ZT_INC},
                 "defines": ["-DCOOP_ANDROID"] + ENET_DEFS,
                 # libc++ is linked in and its symbols stay hidden: only AML's entry points are exported
                 # --no-undefined: a symbol of ours declared and never defined failed only at dlopen on the phone (23.11)
                 "libs": ["-llog", "-ldl", "-lm", "-lOpenSLES"],
                 "ldflags": ["-static-libstdc++", "-Wl,--exclude-libs,ALL", "-Wl,--no-undefined"]},
+        # The launcher's C++ (src/android-launcher/jni, 12.12): the open games' request key and the host's sealed answer
+        # by common/api/lobby, the network check (UPnP, STUN, a ZeroTier node) and the titles of saves, as the PC
+        # launcher's; JNI for com.sacoop.launcher.Native, nothing of the game or AML
+        "launcher": {"out": "libsacooplauncher.so",
+                     "sources": ["src/android-launcher/jni/Launcher.cpp", "src/common/api/lobby/Lobby.cpp",
+                                 "src/common/lib/crypto/Crypto.cpp", "src/common/lib/util/Util.cpp",
+                                 "src/common/lib/log/Log.cpp", "src/common/lib/save/SaveTitle.cpp",
+                                 "src/common/api/nat-traversal/NatTraversal.cpp",
+                                 "src/common/api/nat-traversal/ZtLink.cpp"]
+                                + glob(f"{ZT}/node", "*.cpp") + [f"{ZT}/osdep/OSUtils.cpp"],
+                     "includes": ["src", f"{ZT}/include", ZT], "includes_for": {f"{ZT}/": ZT_INC},
+                     "defines": ["-DCOOP_ANDROID"], "libs": ["-llog", "-ldl", "-lm"],
+                     "ldflags": ["-static-libstdc++", "-Wl,--exclude-libs,ALL", "-Wl,--no-undefined"]},
+        # Other authors' AML mods fitted to 2.11.311 (third_party/mods): AML finds their entry points by name, so the
+        # default visibility; the file names are theirs for 64-bit, the loader puts ours in place of theirs
+        "moresettings": MOD_OF_OTHERS("libMoreSettings64.so", ["third_party/mods/moresettings/main.cpp"]),
+        "gps": MOD_OF_OTHERS("libGPS64.so", ["third_party/mods/gps/main.cpp", "third_party/aml/mod/config.cpp"]),
+        "sautils": MOD_OF_OTHERS("libSAUtils64.so", ["third_party/mods/sautils/main.cpp",
+                                                     "third_party/mods/sautils/sautils_2_10_x64.cpp",
+                                                     "third_party/mods/sautils/sa_scripting.cpp"]),
     }
 
 
@@ -128,7 +172,11 @@ def make_stub(name, soname=None):
 
 def compile_one(src, obj, cmd):
     obj.parent.mkdir(parents=True, exist_ok=True)
+    stamp = obj.with_suffix(".flags")
+    stamp.unlink(missing_ok=True)
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    if r.returncode == 0:
+        stamp.write_text(" ".join(cmd), encoding="utf-8")
     return src, r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -147,7 +195,7 @@ def build_target(name, t, debug, pool, variant=None):
         cmd = [str(CC if is_c else CXX)] + base + [f"-I{ROOT / i}" for i in includes]
         cmd += (["-std=c11"] if is_c else ["-std=c++20"]) + (WARN if own else ["-w"])
         cmd += ["-MMD", "-MF", str(obj.with_suffix(".d")), "-c", str(ROOT / src), "-o", str(obj)]
-        if needs_rebuild(obj, obj.with_suffix(".d"), ROOT / src):
+        if needs_rebuild(obj, obj.with_suffix(".d"), ROOT / src, cmd):
             jobs.append(pool.submit(compile_one, src, obj, cmd))
     ok = True
     for j in jobs:

@@ -20,6 +20,10 @@ void OnWorldGone();  // the world goes (CGame::ShutDownForRestart): what was kep
 bool GoTo(uint8_t id);  // our player next to that player's copy (the PC's /tp); false when its place is not known
 bool Bring(uint8_t id);  // G_TELEPORT: that player next to ours (the PC's /tphere, after its yes)
 void MoveTo(float x, float y, float z, int8_t area);  // our player there: another's G_TELEPORT we said yes to
+void LevelOwnVehicle();  // after such a move: our vehicle stands level and at rest (none: nothing)
+// by that player swimming: `mid` (the middle of our body to be at x, y) up to the water's surface when it is more than 1 m
+// under it, as the game lets nobody swim deeper than 3 m (the PC's #214); true: it went up
+bool UpToSurface(uint8_t by, float x, float y, float& mid);
 // as MoveTo, brought by that player (its G_TELEPORT): in the place's light, into an interior through its street door
 void BroughtBy(uint8_t from, float x, float y, float z, int8_t area);
 // From there to the nearest other player in that area (its last state, the PC's RemoteDistance); 1e9 with none

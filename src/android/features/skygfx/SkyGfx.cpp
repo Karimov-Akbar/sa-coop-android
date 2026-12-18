@@ -14,8 +14,10 @@
 
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
+#include "features/skygfx/ColourFilter.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
+#include "shared/platform/apk/Apk.h"
 #include "shared/platform/elf/Elf.h"
 #include "shared/platform/exits/Exits.h"
 
@@ -87,7 +89,8 @@ const Site kSites[] = {
     {0x7623CC, 0, SKIP, 0, 0},
     {0x7623D0, 0, SKIP, 0, 0},
     {0x7623D4, 0, SKIP, 0, 0},
-    {0x6DA6F0, 0, SKIP, 0, 0},  // CPostEffects::MobileRender: the colour filter's redirect and its stack of 2.10
+    {0x6DA6F0, 0, SKIP, 0, 0},  // CPostEffects::MobileRender: the colour filter's redirect and its stack of 2.10 (ours
+                                // is H_mobileRender)
     {0x6DA700, 0, SKIP, 0, 0},
     {0x6DA704, 0, SKIP, 0, 0},
     {0x6DA708, 0, SKIP, 0, 0},
@@ -114,7 +117,7 @@ const Site kSites[] = {
 enum : int {
     M_GETLIB = 4, M_GETSYM = 5, M_HOOK = 6, M_HOOKPLT = 7, M_UNPROT = 8, M_WRITE = 9, M_READ = 10, M_NOP = 11,
     M_JMP = 12, M_RET = 13, M_REDIRECT = 18, M_LIBHANDLE = 28, M_NOP4 = 44, M_HOOKB = 46, M_HOOKBL = 47, M_HOOKBLX = 48,
-    kMethods = 165,
+    kMethods = 164,  // an arm64 AML's (features/aml-compat: no 32-bit RedirectReg(...) in its table)
 };
 
 elf::Library g_sky;
@@ -282,6 +285,77 @@ void AfterResolve() {
     LOGI("SkyGFX: its variables of 2.10's places set to this build's");
 }
 
+// ---- the colour filter and the brightness (ColourFilter.h) ----
+
+uint8_t* g_filter = nullptr;  // SkyGFX's g_nColorFilter: its item of SAUtils' menu writes it too
+int g_filterSeen = -1;        // what it was last
+const float* g_alphaScale = nullptr;
+void (*o_mobileRender)() = nullptr;
+
+struct {
+    FilterColours* colours;
+    const bool *night, *infrared;
+    const float *riots, *first, *second, *cap, *extra;
+    int32_t* brightness;  // the slider of the game's settings, 60 its middle
+} g_look;
+
+// What the game multiplies the time of day's colours by in the dark (its s_ExtraMult, where the player's light goes
+// slowly): up to twice. It steps inside the function: the frame before's is near enough.
+float DarkLight() {
+    static auto findPlayer = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
+    if (!(*(const uint8_t*)(g_base + 0xC90530) & 1) || *g_look.cap <= 0 || !findPlayer || !findPlayer(-1)) return 1;
+    return 1 + (1 - *(const float*)(g_base + 0xC9052C) / *g_look.cap) * *g_look.extra;
+}
+
+// The game's RenderEffects, its only call. The night and the heat vision keep the game's own colours.
+void H_mobileRender() {
+    const FilterColours was = *g_look.colours;
+    const int32_t bright = *g_look.brightness;
+    bool ours = false;
+    if (!*g_look.night && !*g_look.infrared) {
+        const float dark = DarkLight();
+        // The game's way to brighten adds a grey to the whole picture, SkyGFX's adds to what each colour is made of
+        ours = ApplyFilter(*g_look.colours, *g_filter, *g_look.riots * *g_look.first * dark, *g_look.second * dark,
+                           *g_alphaScale, bright > 60 ? (bright - 60) / 320.0f : 0);
+    }
+    if (ours && bright > 60) *g_look.brightness = 60;
+    o_mobileRender();
+    if (ours) *g_look.colours = was, *g_look.brightness = bright;
+}
+
+void InstallFilter() {
+    const uintptr_t colours = game::Addr("_ZN10CTimeCycle16m_CurrentColoursE"), settings = game::Addr("_ZN14MobileSettings8settingsE");
+    g_look = {(FilterColours*)(colours + 0x78),
+              (const bool*)game::Addr("_ZN12CPostEffects14m_bNightVisionE"),
+              (const bool*)game::Addr("_ZN12CPostEffects17m_bInfraredVisionE"),
+              (const float*)game::Addr("gfLaRiotsLightMult"),
+              (const float*)game::Addr("_ZN12CPostEffects19m_colour1MultiplierE"),
+              (const float*)game::Addr("_ZN12CPostEffects19m_colour2MultiplierE"),
+              (const float*)game::Addr("_ZN12CPostEffects26SCREEN_EXTRA_MULT_BASE_CAPE"),
+              (const float*)game::Addr("_ZN12CPostEffects27SCREEN_EXTRA_MULT_BASE_MULTE"),
+              (int32_t*)(settings + 0x290)};
+    auto* filter = Var<uint8_t>("g_nColorFilter");
+    g_alphaScale = Var<float>("g_fPostFXAlphaDiv");
+    if (!colours || !settings || !g_look.night || !g_look.infrared || !g_look.riots || !g_look.first || !g_look.second ||
+        !g_look.cap || !g_look.extra || !filter || !g_alphaScale) {
+        LOGW("SkyGFX: no colour filter (a name is missing)");
+        return;
+    }
+    g_filter = filter;
+    if (!game::Hook("_ZN12CPostEffects12MobileRenderEv", (void*)&H_mobileRender, (void**)&o_mobileRender)) g_filter = nullptr;
+}
+
+// Its part takes the choice of its own ini and gives SAUtils' menu what is there: the player's goes in before and after
+void StartFilter(void (*part)()) {
+    const int chosen = Cfg().skygfxFilter;
+    if (g_filter) *g_filter = (uint8_t)(chosen < 0 ? FILTER_PS2 : chosen);
+    part();
+    if (!g_filter) return;
+    if (chosen >= 0) *g_filter = (uint8_t)chosen;
+    g_filterSeen = *g_filter;
+    LOGI("SkyGFX: colour filter %d", g_filterSeen);
+}
+
 // Its parts, as its OnAllModsLoaded calls them through its PLT. Off: the vehicles' and buildings' pipelines (RenderMeshes
 // and its hooks write the render queue by the fields of 2.10).
 struct Part {
@@ -303,7 +377,8 @@ void RunPart() {
         LOGI("SkyGFX: %s left out", p.symbol);
         return;
     }
-    p.orig();
+    if (N == 1) StartFilter(p.orig);
+    else p.orig();
     if (N == 0) AfterResolve();
     LOGI("SkyGFX: %s done", p.symbol);
 }
@@ -344,6 +419,18 @@ bool Enabled() { return Cfg().skygfx; }
 
 void SetEnabled(bool on) {
     Cfg().skygfx = on;
+    Cfg().Save();
+}
+
+bool FilterRuns() { return g_filter != nullptr; }
+
+int Filter() {
+    return g_filter ? *g_filter : Cfg().skygfxFilter < 0 ? FILTER_PS2 : Cfg().skygfxFilter;
+}
+
+void SetFilter(int mode) {
+    if (g_filter) *g_filter = (uint8_t)mode, g_filterSeen = mode;
+    Cfg().skygfxFilter = mode;
     Cfg().Save();
 }
 
@@ -394,16 +481,26 @@ void Install() {
                               "_Z51HookOf_CCustomBuildingDNPipeline_CustomPipeRenderCBP10RwResEntryPvhj"})
             if (uintptr_t a = elf::Symbol(g_sky, h)) g_unsafe.insert(a);
     }
+    if (g_on) InstallFilter();
     WrapParts(std::make_integer_sequence<int, sizeof g_parts / sizeof g_parts[0]>());
     LOGI("SkyGFX Mobile found: %s", g_on ? "fitted to 2.11.311 in part" : "its parts left out");
 }
 
+bool g_ran = false;  // the loader's mark is gone
+
+// The loader's marks go, SkyGFX's and the graphics mods': a crash after this is no reason to leave them out next time
+void Ran() {
+    g_ran = true;
+    unlink((ModsDir() + ".skygfx-starting").c_str());
+    apk::PlayerRan();
+}
+
 // The start with it went well once the world showed for 10 s (its hooks draw it) or the game ran for a minute (the
-// title's menu alone): the loader's mark goes, and a crash after that is no reason to leave it out next time
+// title's menu alone)
 void Update() {
     static uint64_t since = 0, worldSince = 0;
-    static bool done = false;
-    if (done) return;
+    if (g_filter && g_filterSeen >= 0 && *g_filter != g_filterSeen) SetFilter(*g_filter);  // chosen in SAUtils' menu
+    if (g_ran) return;
     static auto findPlayer = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
     uint64_t now = NowMs();
     if (!since) since = now;
@@ -412,10 +509,7 @@ void Update() {
     } else {
         worldSince = 0;
     }
-    if ((worldSince && now - worldSince > 10000) || now - since > 60000) {
-        done = true;
-        unlink((ModsDir() + ".skygfx-starting").c_str());
-    }
+    if ((worldSince && now - worldSince > 10000) || now - since > 60000) Ran();
 }
 
 }  // namespace coop::skygfx

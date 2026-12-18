@@ -1,6 +1,7 @@
 #include "features/on-cars/OnCars.h"
 
 #include <cmath>
+#include <set>
 #include <vector>
 
 #include "common/api/protocol/Protocol.h"
@@ -97,7 +98,8 @@ void Handle(uint8_t from, Reader& r) {
     auto& s = net::Net();
     if (a.kind == 3 && a.id == s.HostId() && from == s.HostId() && !s.IsHost() && !(a.flags & ATTACH_ABOARD) && hostAttached)
         hostAttached(a.on, a.car, o.x, o.y, o.z, a.heading, a.range, a.weapon);
-    if (a.on && a.car == kOnTrain) return;  // each game's own train: the copy follows its player's state
+    // each game's own train: a person of the network follows its state; a player's copy goes on our carriage (LocalCarriage)
+    if (a.on && a.car == kOnTrain && a.kind != 3) return;
     a.offset = {o.x, o.y, o.z};
     a.until = NowMs() + 10000;
     // the latest word on that person: a detach must not run before an attach still waiting for the copy
@@ -105,12 +107,64 @@ void Handle(uint8_t from, Reader& r) {
     g_wait.push_back(a);
 }
 
+// A train is no shared vehicle (kOnTrain): a player's copy rides this game's carriage. The host's CJ rides the mission's one
+// ("Catalyst"): in the host's game the one our CJ is tied to, elsewhere the one nearest the host's copy (40 m), as our CJ
+// goes on it (gunner's TrainByHost). Till 10.12 the copies stood loose on the carriage, pulled after their owners' spots,
+// and the boxes thrown past them hit them (the PC's #191). The vehicle's subclass at 0x738 (6 a train).
+void* (*GetVehicle)(int) = nullptr;
+int (*GetVehicleRef)(void*) = nullptr;
+CVector Pos(void* e) {  // the matrix's position (CEntity 0x18, +0x30), else the placement's (0x08)
+    uint8_t* m = Field<uint8_t*>(e, 0x18);
+    return m ? *(CVector*)(m + 0x30) : Field<CVector>(e, 0x08);
+}
+void* LocalCarriage() {
+    if (!GetVehicleRef) return nullptr;  // no handle to tie the copy to it
+    auto& s = net::Net();
+    auto train = [](void* v) { return v && (Field<uint8_t>(v, kTypeStatus) & 7) == 2 && Field<int32_t>(v, 0x738) == 6; };
+    if (s.IsHost()) {
+        void* me = FindPlayerPed(-1);
+        void* on = me ? Field<void*>(me, kAttachedTo) : nullptr;
+        return train(on) ? on : nullptr;
+    }
+    int hh = players::HandleOf(s.HostId());
+    void* host = hh >= 0 ? GetPed(hh) : nullptr;
+    if (!host || !GetVehicle) return nullptr;
+    CVector at = Pos(host);
+    void* best = nullptr;
+    float bestD = 40.0f;
+    for (int h : game::PoolHandles("_ZN6CPools15ms_pVehiclePoolE")) {
+        void* v = GetVehicle(h);
+        if (!train(v)) continue;
+        CVector q = Pos(v);
+        float d = std::sqrt((q.x - at.x) * (q.x - at.x) + (q.y - at.y) * (q.y - at.y) + (q.z - at.z) * (q.z - at.z));
+        if (d < bestD) best = v, bestD = d;
+    }
+    return best;
+}
+
+// Players' copies on a carriage here, their collision off as their players' own (CPed::AttachPedToEntity takes a player's
+// off, a ped of the street keeps it, and a copy goes on as a street's ped): "Catalyst"'s boxes fly through the thrower as
+// the mission makes them. On again once off the carriage (the PC's KeepRidersCollision).
+std::set<int> g_ridersNoCollision;
+void KeepRidersCollision() {
+    for (auto it = g_ridersNoCollision.begin(); it != g_ridersNoCollision.end();) {
+        void* p = GetPed(*it);
+        if (p && Field<void*>(p, kAttachedTo)) {
+            ++it;
+            continue;
+        }
+        if (p) Cmd(0x0619).I(*it).I(1).Run();  // SET_CHAR_COLLISION: off the train (or the carriage gone under it)
+        it = g_ridersNoCollision.erase(it);
+    }
+}
+
 void Apply() {
     void* me = FindPlayerPed(-1);
     for (auto it = g_wait.begin(); it != g_wait.end();) {
         int h = PersonHandle(it->kind, it->id);
         void* p = h >= 0 ? GetPed(h) : nullptr;
-        void* car = it->on ? vehicles::VehicleOf(it->car) : nullptr;
+        bool onTrain = it->on && it->car == kOnTrain;
+        void* car = !it->on ? nullptr : onTrain ? LocalCarriage() : vehicles::VehicleOf(it->car);
         // on: out of the seat first (the mission took it out in the same frame, the copy follows its state)
         bool ready = p && p != me && (!it->on || (car && !InCar(p) && GunReady(it->weapon)));
         if (ready) {
@@ -122,13 +176,18 @@ void Apply() {
             g_applying = true;
             if (it->on) {
                 if (Field<void*>(p, kAttachedTo)) Cmd(0x0465).I(h).Run();  // said again (its seat changed): off first
-                Cmd(0x0464).I(h).I(vehicles::HandleOf(it->car)).F(it->offset.x).F(it->offset.y).F(it->offset.z)
+                int carHandle = onTrain ? GetVehicleRef(car) : vehicles::HandleOf(it->car);
+                Cmd(0x0464).I(h).I(carHandle).F(it->offset.x).F(it->offset.y).F(it->offset.z)
                     .I(it->heading).F(it->range).I(it->weapon).Run();  // ATTACH_CHAR_TO_CAR
             } else if (Field<void*>(p, kAttachedTo)) {
                 Cmd(0x0465).I(h).Run();  // DETACH_CHAR_FROM_CAR
             }
             g_applying = false;
             type = was;
+            if (onTrain && Field<void*>(p, kAttachedTo)) {
+                Cmd(0x0619).I(h).I(0).Run();  // SET_CHAR_COLLISION; on again once off the train (KeepRidersCollision)
+                g_ridersNoCollision.insert(h);
+            }
             if (it->flags & ATTACH_HIDDEN) Cmd(0x0337).I(h).I(it->on ? 0 : 1).Run();  // SET_CHAR_VISIBLE: inside the aircraft
             // its pose on the model's seat (the PC's SeatPose): 1 a car's seat, 2 a bench, 0 standing
             if (it->kind == 3)
@@ -198,6 +257,8 @@ void Install() {
     FindPlayerPed = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
     GetPed = game::Fn<void* (*)(int)>("_ZN6CPools6GetPedEi");
     GetPedRef = game::Fn<int (*)(void*)>("_ZN6CPools9GetPedRefEP4CPed");
+    GetVehicle = game::Fn<void* (*)(int)>("_ZN6CPools10GetVehicleEi");
+    GetVehicleRef = game::Fn<int (*)(void*)>("_ZN6CPools13GetVehicleRefEP8CVehicle");
     if (!FindPlayerPed || !GetPed) return;
     net::Net().SetHandler(proto::G_PED_ATTACH, Handle);
     if (!game::Hook("_ZN4CPed17AttachPedToEntityEP7CEntity7CVectortf11eWeaponType", (void*)H_attach, (void**)&o_attach) ||
@@ -208,6 +269,7 @@ void Install() {
 void Update() {
     if (!net::Net().Online() || !FindPlayerPed || !FindPlayerPed(-1)) return;
     if (!g_wait.empty()) Apply();
+    if (!g_ridersNoCollision.empty()) KeepRidersCollision();
     for (auto it = g_unsent.begin(); it != g_unsent.end();) {
         void* ped = GetPed(it->ped);
         if (!ped || Field<void*>(ped, kAttachedTo) != it->entity || !Sending()) {
@@ -222,6 +284,9 @@ void Update() {
 void Clear() {
     g_wait.clear();
     g_unsent.clear();
+    for (int h : g_ridersNoCollision)
+        if (GetPed && GetPed(h)) Cmd(0x0619).I(h).I(1).Run();  // SET_CHAR_COLLISION: a copy kept past the session
+    g_ridersNoCollision.clear();
 }
 
 }  // namespace coop::oncars

@@ -106,7 +106,7 @@ void Draw(uint8_t id, const Bullet& b) {
     int h = players::HandleOf(id);
     void* ped = h >= 0 ? GetPed(h) : nullptr;
     void* me = FindPlayerPed(-1);
-    if (!ped || !me || Field<int8_t>(ped, kArea) != Field<int8_t>(me, kArea) || Dist(PosOf(ped), PosOf(me)) > kDrawRange) return;
+    if (!ped || !me || Field<int8_t>(ped, kArea) != game::PlayerArea(me) || Dist(PosOf(ped), PosOf(me)) > kDrawRange) return;
     CVector from{b.from.x, b.from.y, b.from.z}, to{b.to.x, b.to.y, b.to.z};
     float len = Dist(from, to);
     if (len < 0.01f || len > 1000.0f || Dist(from, PosOf(ped)) > 30.0f) return;  // from its copy's place

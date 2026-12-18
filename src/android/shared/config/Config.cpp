@@ -30,6 +30,7 @@ void Config::Load(const std::string& folder) {
         english = ini.GetBool("game", "english", english);
         gps = ini.GetBool("game", "gps", gps);
         skygfx = ini.GetBool("skygfx", "enabled", skygfx);
+        skygfxFilter = std::clamp(ini.GetInt("skygfx", "filter", skygfxFilter), -1, 3);
         partnerArrow = ini.GetBool("game", "partner_arrow", partnerArrow);
         partnerBlip = ini.GetBool("game", "partner_blip", partnerBlip);
         nameTags = ini.GetBool("game", "name_tags", nameTags);
@@ -37,6 +38,13 @@ void Config::Load(const std::string& folder) {
         voiceEnabled = ini.GetBool("voice", "enabled", voiceEnabled);
         voiceVolume = std::clamp(ini.GetFloat("voice", "volume", voiceVolume), 0.0f, 4.0f);
         micGain = std::clamp(ini.GetFloat("voice", "mic_gain", micGain), 0.0f, 8.0f);
+        for (const std::string& one : Split(ini.Get("voice", "volumes", ""), ',')) {
+            size_t colon = one.rfind(':');
+            std::string name = colon == std::string::npos ? "" : Trim(one.substr(0, colon));
+            if (!name.empty()) voiceVolumes[name] = std::clamp(atoi(one.c_str() + colon + 1), 0, 200);
+        }
+        for (const std::string& one : Split(ini.Get("voice", "muted", ""), ','))
+            if (std::string name = Trim(one); !name.empty()) voiceMuted.insert(name);
         // a number since #155 (2: past 60 m or in another interior nobody is heard); a word as GetBool reads it is 1 or 0
         if (!ini.Get("voice", "proximity", "").empty())
             voiceProximity = ini.GetBool("voice", "proximity", false) ? 1 : std::clamp(ini.GetInt("voice", "proximity", 0), 0, 2);
@@ -54,6 +62,11 @@ void Config::Load(const std::string& folder) {
         chatLines = ini.GetInt("chat", "lines", chatLines);
         chatSize = ini.GetFloat("chat", "size", chatSize);
         chatKeyboard = ini.GetBool("chat", "keyboard", chatKeyboard);
+        lobbyPublic = ini.GetBool("lobby", "public", lobbyPublic);
+        lastHost = ini.Get("net", "last_host", lastHost);
+        lastJoin = ini.Get("net", "last_join", lastJoin);
+        lastPassword = ini.Get("net", "last_password", lastPassword);
+        lastPort = (uint16_t)ini.GetInt("net", "last_port", lastPort);
         chatKnown = !ini.Get("chat", "lines", "").empty() && !ini.Get("chat", "size", "").empty() &&
                     !ini.Get("chat", "keyboard", "").empty();
     }
@@ -74,6 +87,11 @@ void Config::Save() const {
     ini.Set("net", "nick", nick);
     ini.Set("net", "password", password);
     ini.Set("game", "english", english ? "1" : "0");
+    std::string volumes, muted;
+    for (const auto& [name, v] : voiceVolumes) volumes += Format("%s%s:%d", volumes.empty() ? "" : ",", name.c_str(), v);
+    for (const std::string& name : voiceMuted) muted += (muted.empty() ? "" : ",") + name;
+    ini.Set("voice", "volumes", volumes);
+    ini.Set("voice", "muted", muted);
     if (skinFile.empty()) ini.SetInt("player", "skin", skin);
     else ini.Set("player", "skin", skinFile + ".dff");
     ini.Set("player", "mark_colour", markColour);
@@ -83,9 +101,15 @@ void Config::Save() const {
     ini.Set("server", "partner_teleport", partnerTeleport ? "1" : "0");
     ini.Set("server", "partner_cheats", partnerCheats ? "1" : "0");
     ini.Set("skygfx", "enabled", skygfx ? "1" : "0");
+    if (skygfxFilter >= 0) ini.SetInt("skygfx", "filter", skygfxFilter);
     ini.SetInt("chat", "lines", chatLines);
     ini.Set("chat", "size", Format("%.2f", chatSize));
     ini.Set("chat", "keyboard", chatKeyboard ? "1" : "0");
+    ini.Set("lobby", "public", lobbyPublic ? "1" : "0");
+    ini.Set("net", "last_host", lastHost);
+    ini.Set("net", "last_join", lastJoin);
+    ini.Set("net", "last_password", lastPassword);
+    ini.SetInt("net", "last_port", lastPort);
     ini.Save(Utf8ToWide(dir + "/coop.ini"));
 }
 

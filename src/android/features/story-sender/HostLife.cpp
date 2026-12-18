@@ -102,7 +102,7 @@ int LivingPartner(uint8_t prefer) {
     auto& s = net::Net();
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
     CVector at = me ? Pos(me) : CVector{};
-    int8_t myArea = me ? Field<int8_t>(me, 0x4B) : 0;
+    int8_t myArea = me ? game::PlayerArea(me) : 0;
     int best = -1;
     float bestD = 0.0f;
     for (auto& [id, peer] : s.Peers()) {

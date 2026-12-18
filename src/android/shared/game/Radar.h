@@ -39,9 +39,12 @@ void KeepLook(int index);
 // ...one of them hidden because the host's world has no such point (or shown again): a co-op save (overlay::coopSave)
 // leaves such a one out
 void HiddenUnderHost(int index, bool hidden);
-// A co-op save holds the host's start points the mod made here as plain contact points of this colour: no script of ours
-// knows them, features/mission-blips takes each away in a game of our own once ours stands there or a mission starts by it
-constexpr uint32_t kCoopContact = 0x5AC00901;
+// A co-op save holds the host's start points the mod made here as contact points of this colour: once it is loaded,
+// features/host-world gives them to our script (StoryThreads: their blips into its variables). One of kCoopContact is of
+// a save made before 13.12.2026, whose story's threads were not the host's yet. A point no row of the script's fits stays
+// so: features/mission-blips takes it away once ours stands there or a mission starts by it
+constexpr uint32_t kCoopContact = 0x5AC00901, kCoopStory = 0x5AC00902;
+bool IsCoopContact(const uint8_t* trace);
 void PutBack(int index);
 void PutBackAll();
 bool Kept(int index);

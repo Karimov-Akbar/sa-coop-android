@@ -19,9 +19,11 @@
 #include "entities/vehicle/Vehicles.h"
 #include "shared/ui/chat/Chat.h"
 #include "features/aboard/Aboard.h"
+#include "features/aml-compat/AmlCompat.h"
 #include "features/anims/Anims.h"
 #include "features/anims/Preview.h"
 #include "features/cheats/Cheats.h"
+#include "features/cheats/MapTeleport.h"
 #include "features/contest/Contest.h"
 #include "features/driveby/DriveBy.h"
 #include "features/entrances/Entrances.h"
@@ -53,6 +55,7 @@
 #include "features/population/Population.h"
 #include "features/pickups/Pickups.h"
 #include "features/props/Props.h"
+#include "features/quit/Quit.h"
 #include "features/race/Race.h"
 #include "features/radio/Radio.h"
 #include "features/rc-toys/RcToys.h"
@@ -60,6 +63,7 @@
 #include "features/property/Property.h"
 #include "features/shots/Shots.h"
 #include "features/side-jobs/SideJobs.h"
+#include "features/lobby/Lobby.h"
 #include "features/skygfx/SkyGfx.h"
 #include "features/skins/Skins.h"
 #include "features/stats/Stats.h"
@@ -80,6 +84,7 @@
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
 #include "shared/game/Streaming.h"
+#include "shared/platform/intents/Intents.h"
 #include "shared/game/Overlay.h"
 #include "shared/game/Radar.h"
 #include "shared/game/Script.h"
@@ -91,7 +96,15 @@
 #include "shared/ui/Ui.h"
 #include "shared/ui/widgets/Widgets.h"
 
-MYMOD(net.sacoop.coop, SA:COOP, 0.3.5, SA:COOP)
+// AML's MYMOD written out: the macro takes its version as a bare word, and the one typed there stayed behind Version.h's
+static ModInfo modinfoLocal("net.sacoop.coop", COOP_NAME, COOP_VERSION_STR, COOP_NAME);
+ModInfo* modinfo = &modinfoLocal;
+extern "C" JNIEXPORT ModInfo* __GetModInfo() { return modinfo; }
+IAML* aml = nullptr;
+struct AMLInitStub {
+    AMLInitStub() { aml = (IAML*)GetInterface("AMLInterface"); }
+};
+AMLInitStub amlStub __attribute__((init_priority(101)));
 NEEDGAME(com.rockstargames.gtasa)
 
 // the test build's chat commands and its frame (tools/build.py --with): null in the build players get
@@ -216,6 +229,64 @@ void AfterAnyCommand(void* script, uint16_t op, const uint8_t* ip) {
     minigames::AfterCommand(script, op, ip);
 }
 
+// Where a frame's time goes, once in 30 s online, as the PC's NoteFrameTime (08.12.2026: two PC hosts' frame rate
+// halved while a partner played, and no log told where the time went): the game's update and drawing, ours, and the
+// three of our updates that took the most
+struct FrameTime {
+    uint64_t since = 0;
+    double last = 0.0, frames = 0.0, gap = 0.0, game = 0.0, ours = 0.0, draw = 0.0;
+    std::vector<std::pair<const char*, double>> parts;  // ours by the update it went to (one name per call site)
+} g_frameTime;
+
+void Timed(const char* name, double ms) {
+    for (auto& part : g_frameTime.parts)
+        if (part.first == name) {
+            part.second += ms;
+            return;
+        }
+    g_frameTime.parts.push_back({name, ms});
+}
+
+#define TIMED(call)                                      \
+    do {                                                 \
+        double timedFrom = NowSeconds();                 \
+        call;                                            \
+        Timed(#call, (NowSeconds() - timedFrom) * 1000); \
+    } while (0)
+
+// `start`: when Tick began; `game`: the game's update and drawing (our HUD inside it), `ours`: our updates after it, ms
+void NoteFrameTime(double start, double game, double ours) {
+    FrameTime& f = g_frameTime;
+    double gap = f.last > 0.0 ? (start - f.last) * 1000.0 : 0.0;
+    f.last = start;
+    uint64_t now = NowMs();
+    bool online = net::Net().Online();
+    if (!online || gap <= 0.0 || gap > 1000.0) {  // offline, or a pause, a load: not a frame's time
+        if (!online) f.since = 0;
+        return;
+    }
+    if (!f.since) {
+        auto keep = std::move(f.parts);
+        f = {}, f.since = now, f.last = start, f.parts = std::move(keep);
+        for (auto& part : f.parts) part.second = 0.0;
+        return;
+    }
+    ++f.frames, f.gap += gap, f.game += game, f.ours += ours;
+    if (now - f.since < 30000) return;
+    std::sort(f.parts.begin(), f.parts.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::string top;
+    for (size_t i = 0; i < f.parts.size() && i < 3; ++i)
+        top += Format("%s%s %.2f", i ? ", " : "", f.parts[i].first, f.parts[i].second / f.frames);
+    double n = f.frames;
+    bool mission = net::Net().IsHost() ? storysender::MissionSending() : hostmission::Running();
+    LOGI("Frames over %.0f s: %.0f fps, %.1f ms each: ours %.2f (%s) and %.2f drawing, the game's update and drawing %.2f, "
+         "the rest %.2f; %u other players%s",
+         (now - f.since) / 1000.0, n * 1000.0 / f.gap, f.gap / n, f.ours / n, top.c_str(), f.draw / n,
+         std::max(0.0, (f.game - f.draw) / n), std::max(0.0, (f.gap - f.ours - f.game) / n),
+         (unsigned)net::Net().Peers().size(), mission ? ", a mission on" : "");
+    f.since = 0;
+}
+
 bool (*g_tick)(float) = nullptr;
 void (*g_hudDraw)() = nullptr;
 void (*g_touch)(int, int, int, int) = nullptr;
@@ -224,78 +295,88 @@ void (*g_touch)(int, int, int, int) = nullptr;
 // Its answer decides whether the game goes on: implOnDrawFrame sends OS_ApplicationEvent(0) (quit) on false. A hook
 // returning nothing quit the game at its start, in CGame::ShutdownRenderWare (22.11.2026).
 bool Tick(float dt) {
+    double s0 = NowSeconds();
     bool goOn = g_tick(dt);
+    double s1 = NowSeconds();
     static bool exitsTold = false;  // why the last runs ended: on the game's thread, once (Java)
     if (!exitsTold) exitsTold = true, exits::LogLastExits();
     if (CoopTestTick) CoopTestTick();
-    net::Net().Update();
-    patches::Update();
-    skygfx::Update();
-    ui::RunAnswers();
-    players::SendStatus();  // "in game" and G_RESYNC before the frame's announcements
-    vehicles::Update();  // before the players and people: a copy sits in its car once the car is made
-    peds::Update();
-    population::Update();
-    players::Update();
-    teleport::Update();
-    world::Update();
-    cheats::Update();  // the menu's cheat, between frames as the game applies a typed one
-    garages::Update();
-    worldobjects::Update();
-    props::Update();
-    exports::Update();
-    pickups::Update();
-    gunner::Update();
-    driveby::Update();
-    jointjobs::Update();
-    rctoys::Update();
-    missionblips::Update();
-    missionmarkers::Update();
-    missionwait::Update();
-    hostcommands::Update();
-    hostrules::Update();
-    oncars::Update();
-    fire::Update();
-    shots::Update();
-    hostscenes::Update();
-    missiontext::Update();
-    hostmission::Update();
-    missionobjects::Update();
-    aboard::Update();
-    missionspeech::Update();
-    missiontimers::Update();
-    skins::Update();
-    skins::UpdateScenes();
-    skins::UpdateLines();
-    anims::Update();
-    anims::PreviewUpdate();
-    hostworld::Update();
-    money::Update();
-    mapedits::Update();
-    sidejobs::Update();
-    race::Update();
-    contest::Update();
-    minigames::Update();
-    pool::Update();
-    weapongift::Update();
-    waypoint::Update();
-    gps::Update();
-    voice::Update();
-    storysender::Update();
-    sidedone::Update();
-    property::Update();
-    entrances::Update();
-    radio::Update();
-    gangwars::Update();
-    trains::Update();
-    stats::Update();
-    zones::Update();
+    TIMED(net::Net().Update());
+    TIMED(patches::Update());
+    TIMED(skygfx::Update());
+    TIMED(ui::RunAnswers());
+    TIMED(players::SendStatus());  // "in game" and G_RESYNC before the frame's announcements
+    TIMED(vehicles::Update());  // before the players and people: a copy sits in its car once the car is made
+    TIMED(peds::Update());
+    TIMED(population::Update());
+    TIMED(players::Update());
+    TIMED(teleport::Update());
+    TIMED(world::Update());
+    TIMED(cheats::Update());  // the menu's cheat, between frames as the game applies a typed one
+    TIMED(garages::Update());
+    TIMED(worldobjects::Update());
+    TIMED(props::Update());
+    TIMED(exports::Update());
+    TIMED(pickups::Update());
+    TIMED(gunner::Update());
+    TIMED(driveby::Update());
+    TIMED(jointjobs::Update());
+    TIMED(rctoys::Update());
+    TIMED(missionblips::Update());
+    TIMED(missionmarkers::Update());
+    TIMED(missionwait::Update());
+    TIMED(hostcommands::Update());
+    TIMED(hostrules::Update());
+    TIMED(oncars::Update());
+    TIMED(fire::Update());
+    TIMED(shots::Update());
+    TIMED(hostscenes::Update());
+    TIMED(missiontext::Update());
+    TIMED(hostmission::Update());
+    TIMED(missionobjects::Update());
+    TIMED(aboard::Update());
+    intents::KeepOnline(net::Net().Online());  // the game kept going out of sight while online (NetService)
+    TIMED(missionspeech::Update());
+    TIMED(missiontimers::Update());
+    TIMED(skins::Update());
+    TIMED(skins::UpdateScenes());
+    TIMED(skins::UpdateLines());
+    TIMED(anims::Update());
+    TIMED(anims::PreviewUpdate());
+    TIMED(hostworld::Update());
+    TIMED(money::Update());
+    TIMED(mapedits::Update());
+    TIMED(sidejobs::Update());
+    TIMED(lobbyhost::Update());
+    TIMED(race::Update());
+    TIMED(contest::Update());
+    TIMED(minigames::Update());
+    TIMED(pool::Update());
+    TIMED(weapongift::Update());
+    TIMED(waypoint::Update());
+    TIMED(gps::Update());
+    TIMED(voice::Update());
+    TIMED(storysender::Update());
+    TIMED(sidedone::Update());
+    TIMED(property::Update());
+    TIMED(entrances::Update());
+    TIMED(radio::Update());
+    TIMED(gangwars::Update());
+    TIMED(trains::Update());
+    TIMED(stats::Update());
+    TIMED(zones::Update());
+    quit::Update();
+    NoteFrameTime(s0, (s1 - s0) * 1000, (NowSeconds() - s1) * 1000);
     return goOn;
 }
 
 // Render2dStuff calls CHud::Draw and then CFont::RenderFontBuffer: text added here is drawn in the same frame.
 void HudDraw() {
     g_hudDraw();
+    struct Ours {  // the time of our drawing, every way out of here
+        double from = NowSeconds();
+        ~Ours() { g_frameTime.draw += (NowSeconds() - from) * 1000; }
+    } ours;
     // the frame of a photo (the camera weapon): the game draws no HUD into it (CHud::Draw, CWeapon::ms_bTakePhoto), nor ours
     static auto* takingPhoto = (const uint8_t*)game::Addr("_ZN7CWeapon13ms_bTakePhotoE");
     if (takingPhoto && (*takingPhoto & 1)) return;
@@ -334,7 +415,11 @@ void MenuRender(void* menu) {
     g_menuRender(menu);
     static auto findPlayer = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
     static auto flushText = game::Fn<void (*)()>("_ZN5CFont16RenderFontBufferEv");
-    if (!findPlayer || findPlayer(-1) || !flushText) return;
+    if (!findPlayer || !flushText) return;
+    if (findPlayer(-1)) {  // the pause menu over a game: the map's button alone
+        if (cheats::DrawMapButton()) flushText();
+        return;
+    }
     ui::NoteDrawn();
     chat::Draw();
     connect::Draw(true);
@@ -346,6 +431,7 @@ void MenuRender(void* menu) {
 // GameNative.implOnTouchStart/Move/End, on Android's UI thread
 void TouchEvent(int type, int id, int x, int y) {
     ui::NoteTouch(type, id);
+    if (cheats::MapTouch(type, id, x, y)) return;  // the map's button: drawn over the pause menu, where ours are not
     // A finger put down while ours are not on the screen (ui::Shown) is the game's to its lift. What ours last drew went
     // on taking the touches at its old places under the pause menu and the map: the round buttons, the microphone, the
     // chat's lines (a tap there opened the keyboard after the menu), a question's "yes" and "no", and an open window of
@@ -381,6 +467,10 @@ ON_MOD_LOAD() {
     const char* gameVersion = aml->GetAppVersionName();
     LOGI("%s %s for Android, protocol %u, game %s", COOP_NAME, COOP_VERSION_STR, kProtocolVersion,
          gameVersion ? gameVersion : "?");
+    // A new player has no coop.ini yet: the phone's language, Russian or English (16.12). The launcher makes the file first
+    // and by the same rule; this is for a game started without it.
+    if (!FileExists(Utf8ToWide(dir + "/coop.ini")))
+        if (std::string own = intents::PhoneLanguage(); !own.empty()) Cfg().english = own != "ru";
     Cfg().Load(dir);
     if (!game::Bind()) return;
     skygfx::Install();  // before any mod's OnAllModsLoaded: SkyGFX makes its changes there
@@ -535,6 +625,7 @@ ON_MOD_LOAD() {
     hostrules::missionThread = storysender::MissionThread;
     hostrules::noteThread = storysender::NoteMissionThread;
     hostrules::joinedValet = sidejobs::JoinedValet;
+    hostrules::ownStoryStart = missionwait::OwnStoryStart;
     hostrules::storyMission = storysender::OurStoryMission;
     storysender::forwardOnly = hostrules::ForwardOnly;
     storysender::hostMinigame = minigames::HostRuns;
@@ -543,6 +634,8 @@ ON_MOD_LOAD() {
     missionobjects::Install();
     aboard::Install();
     hostscenes::onHostMove = aboard::MovedByHost;
+    driveby::aboardGun = aboard::GunShown;
+    driveby::onAboardGun = aboard::ToggleGun;
     hostscenes::boardHostAircraft = aboard::BoardHostAircraft;
     hostscenes::partnersCar = gunner::IsPartnersCar;
     hostscenes::forgetOwnRide = hostmission::ForgetOwnRide;
@@ -650,12 +743,21 @@ ON_MOD_LOAD() {
     hostworld::onAsk = storysender::VarsAsked;
     hostworld::onWritten = exports::Rebase;
     hostworld::hostSceneHere = hostscenes::HostSceneHere;
+    hostworld::waitsForPartners = missionwait::CanStartNow;
     storysender::sideOwning = sidejobs::Owning;
     sidejobs::onOwnerResync = storysender::ResendAll;
     connect::onSkins = skinsmenu::Open;
     connect::onAnims = animsmenu::Open;
     connect::onCheats = cheatsmenu::Open;
     connect::Install();
+    quit::onLeave = [] {
+        lobbyhost::Leave();
+        if (host::Hosting()) host::Stop();
+        else net::Net().Disconnect();
+        skygfx::Ran();
+    };
+    quit::onBack = connect::Close;
+    quit::Install();
     hostmission::onEnd = [] {  // what the host's mission showed here goes with it
         missionblips::Clear();
         missionmarkers::Clear();
@@ -671,6 +773,8 @@ ON_MOD_LOAD() {
     worldobjects::Install();
     props::Install();
     cheats::Install();
+    cheats::InstallMapTeleport();
+    cheats::riding = aboard::OffShown;
     exports::Install();
     pickups::Install();
     gunner::Install();
@@ -732,3 +836,6 @@ ON_MOD_LOAD() {
     ok &= game::Hook("_Z14AND_TouchEventiiii", (void*)TouchEvent, (void**)&g_touch);
     LOGI(ok ? "hooks set, dialogs %s" : "some hooks are missing, dialogs %s", ui::DialogsAvailable() ? "on" : "off");
 }
+
+// every mod's OnModLoad has run: what the mods made for 2.10 got here (features/aml-compat)
+ON_ALL_MODS_LOAD() { amlcompat::Report(); }

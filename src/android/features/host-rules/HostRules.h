@@ -58,6 +58,8 @@ extern void (*cameraTaken)();               // our mission's command took the ca
 extern bool (*missionThread)(void* script);  // a thread our story mission started (story-sender)
 extern void (*noteThread)();                 // our mission (or its thread) started a thread (story-sender)
 extern bool (*joinedValet)();                // we joined another's valet shift (side-jobs)
+// CAN_PLAYER_START_MISSION of our story trigger answered "no" without the game's handler (mission-wait: OwnStoryStart)
+extern bool (*ownStoryStart)(void* script);
 extern void* (*storyMission)();  // our story mission's script while it goes to the partners (story-sender), null for none
 // the network id of our mission's object the others follow (story-sender), 0 for none: a rope on it goes to them
 extern uint16_t (*objectId)(void* object);

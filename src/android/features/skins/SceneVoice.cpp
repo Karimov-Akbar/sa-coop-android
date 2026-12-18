@@ -17,6 +17,7 @@
 //  * CAEDataStream (0x38 bytes): the header 0x00, the file 0x08, the name 0x10, opened 0x18, the place 0x1C, the start
 //    0x20, the length 0x24 (0: the file's size, Initialise), the track 0x28, encrypted 0x2C.
 //  * Each game chooses for itself: the tracks are as long as the game's, nothing goes over the network.
+//  * A CUTSCENE.osw of the player's own folder (a dub) is what plays, with a skin as without one.
 #include <cctype>
 #include <cstring>
 #include <mutex>
@@ -138,6 +139,10 @@ bool SceneVoiceOn() {
 
 void InstallVoice() {
     using game::Fn;
+    if (apk::PlayerHas("audio/streams/cutscene.osw")) {
+        LOGI("Skins: the cutscenes' sound is the player's own: no skin voice there");
+        return;
+    }
     StreamClose = Fn<int (*)(void*)>("_ZN13CAEDataStream5CloseEv");
     StreamInit = Fn<bool (*)(void*)>("_ZN13CAEDataStream10InitialiseEv");
     StreamSeek = Fn<int (*)(void*, long, int)>("_ZN13CAEDataStream4SeekEli");

@@ -41,7 +41,9 @@ struct WireVehicleState {
     uint8_t flags = 0;
     enum : uint8_t { F_ENGINE = 1, F_LIGHTS = 2, F_SIREN = 4, F_HORN = 8, F_HANDBRAKE = 16, F_WRECKED = 32, F_SPRINT = 64, F_NO_COLLISION = 128 };
     uint8_t extras = 0;  // X_*: which of the parts below this vehicle has
-    enum : uint8_t { X_MISC = 1, X_GEAR = 2, X_TURRET = 4, X_LIGHT = 8, X_TOW = 16, X_BIKE = 32 };
+    // X_NITRO: its nitro burns now (the PC's, 09.12). A flag with nothing after it: a reader that does not know it reads
+    // the rest as before
+    enum : uint8_t { X_MISC = 1, X_GEAR = 2, X_TURRET = 4, X_LIGHT = 8, X_TOW = 16, X_BIKE = 32, X_NITRO = 64 };
     uint16_t misc = 0;
     float gear = 0, turretYaw = 0, turretPitch = 0;
     Vec3 lightTarget;

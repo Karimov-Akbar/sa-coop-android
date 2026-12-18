@@ -416,19 +416,50 @@ void PlayOn(Body& b, const char* block, const char* name, bool hold) {
     b.playing = key;
 }
 
+// The pictures our cameras draw into stay till the game ends, one of each size (06.12.2026). A camera texture raster is
+// a render target in this build (_rwOpenGLRasterCreate, type 5: RQRenderTarget::Create, an FBO with its texture, a
+// colour and a depth renderbuffer; REA). The game makes its mirror's once (CMirrors::CreateBuffer), and besides the
+// raster destroy only emu_SetAltRenderTarget (a new size) and emu_ShutdownAltRenderTarget delete one (the callers of
+// RQRenderTarget::Delete). The previews made one each time a window opened and deleted it 2 s after it closed, the
+// showroom 24 more for its thumbnails. A Samsung phone (Xclipse, Android 16) crashed in its GL driver at one place three
+// times, the showroom just used before two of them, once 77 s after its pictures were deleted: a guess at the crash,
+// not seen happen. The depth rasters (type 1) and the cameras own no GL object, they come and go as before. Sizes: a
+// body's 512 or 1024 square, a vehicle's 1024x512 or 2048x1024 (some 30 MB at most).
+struct Picture {
+    int w = 0, h = 0;
+    void* raster = nullptr;
+    void* tex = nullptr;  // it owns its raster
+};
+std::vector<Picture> g_pictures;
+
+void* ScreenRaster(int w, int h);
+
+// that size's picture, made the first time it is asked for; none: null
+const Picture* KeptPicture(int w, int h) {
+    for (const Picture& p : g_pictures)
+        if (p.w == w && p.h == h) return &p;
+    void* raster = ScreenRaster(w, h);
+    void* tex = raster ? G.textureCreate(raster) : nullptr;
+    if (!tex) {
+        if (raster) G.rasterDestroy(raster);
+        return nullptr;
+    }
+    g_pictures.push_back({w, h, raster, tex});
+    return &g_pictures.back();
+}
+
 void FreeCamera() {
     g_drawn = false;
     if (!g_cam) return;
-    void *cam = g_cam, *tex = g_tex, *world = g_camWorld;
+    void *cam = g_cam, *world = g_camWorld;
     g_cam = g_tex = g_camWorld = nullptr;
-    Bury([cam, tex, world] {
+    Bury([cam, world] {
         if (world && world == G.scene[0]) G.worldRemoveCamera(world, cam);  // a new game's world has none of it
         void* frame = Field<void*>(cam, 0x08);  // RwObject::parent
         G.objectSetFrame(cam, nullptr);
         if (frame) G.frameDestroy(frame);
-        Field<void*>(cam, 0x80) = nullptr;  // the picture's raster goes with its texture
+        Field<void*>(cam, 0x80) = nullptr;  // the picture stays (KeptPicture)
         if (void* z = std::exchange(Field<void*>(cam, 0x88), nullptr)) G.rasterDestroy(z);
-        if (tex) G.textureDestroy(tex);
         G.cameraDestroy(cam);
     });
 }
@@ -469,10 +500,8 @@ bool MakeCamera(int w, int h) {
     if (g_camFailed) return false;
     void* z = nullptr;
     void* cam = world ? NewCamera(w, h, &z) : nullptr;
-    void* raster = cam ? ScreenRaster(w, h) : nullptr;
-    void* tex = raster ? G.textureCreate(raster) : nullptr;
-    if (!tex) {
-        if (raster) G.rasterDestroy(raster);
+    const Picture* picture = cam ? KeptPicture(w, h) : nullptr;
+    if (!picture) {
         if (cam) {
             G.worldRemoveCamera(world, cam);
             void* frame = Field<void*>(cam, 0x08);
@@ -486,9 +515,9 @@ bool MakeCamera(int w, int h) {
         LOGW("Preview: its camera could not be made (%dx%d)", w, h);
         return false;
     }
-    Field<void*>(cam, 0x80) = raster;  // RwCamera::frameBuffer
-    g_cam = cam, g_tex = tex, g_sizeW = w, g_sizeH = h, g_camWorld = world;
-    LOGI("Preview: camera made (%dx%d)", w, h);
+    Field<void*>(cam, 0x80) = picture->raster;  // RwCamera::frameBuffer
+    g_cam = cam, g_tex = picture->tex, g_sizeW = w, g_sizeH = h, g_camWorld = world;
+    LOGI("Preview: camera made (%dx%d, %d pictures kept)", w, h, (int)g_pictures.size());
     return true;
 }
 // a body's: a power of two near twice the side the window shows, each pixel there takes about four of ours
@@ -539,11 +568,17 @@ void Spot(float x, float y, float rx, float ry, uint32_t argb, float floorZ = 1e
     }
 }
 
-// The render states ours set, back as they were after: the frame's drawing does not set each of them again
+// The render states ours set, back as they were after: the frame's drawing does not set each of them again.
+// The textures repeat (rwRENDERSTATETEXTUREADDRESS WRAP): this build gives a texture its GL wrap as its raster is set, clamped
+// when that state is CLAMP and repeated otherwise, both ways alike (_rwOpenGLSetRenderState and its NoExtras one, REA), and
+// the frame's own drawing sets WRAP in DefinedState only after our place. Under the CLAMP the frame's 2D drawing had left,
+// a model mapped past 0..1 (SFR8's and many of the game's own peds, v from -1 to 0) took the edge row of its texture for
+// all of it: stripes down the body, a black face (06.12.2026). Back in the other order, the raster last: the frame's
+// raster gets its wrap from the frame's own state again.
 struct States {
-    // rwRENDERSTATETEXTURERASTER, ZTESTENABLE, SHADEMODE, ZWRITEENABLE, SRCBLEND, DESTBLEND, VERTEXALPHAENABLE, FOGENABLE,
-    // CULLMODE
-    static constexpr int kWhich[] = {1, 6, 7, 8, 10, 11, 12, 14, 20};
+    // rwRENDERSTATETEXTURERASTER, TEXTUREADDRESS, ZTESTENABLE, SHADEMODE, ZWRITEENABLE, SRCBLEND, DESTBLEND,
+    // VERTEXALPHAENABLE, FOGENABLE, CULLMODE
+    static constexpr int kWhich[] = {1, 2, 6, 7, 8, 10, 11, 12, 14, 20};
     static constexpr int kCount = sizeof(kWhich) / sizeof(kWhich[0]);
     uintptr_t was[kCount] = {};
     static void Set(int state, uintptr_t value) { G.stateSet(state, (void*)value); }
@@ -551,11 +586,11 @@ struct States {
         for (int i = 0; i < kCount; ++i) G.stateGet(kWhich[i], &was[i]);
         // the floor's first: no texture, its colours' alpha blended, the depth tested but not written; no fog, no
         // culling (the turned view window turns the triangles' winding), the colours smooth across a triangle
-        const uintptr_t ours[kCount] = {0, 1, 2, 0, 5, 6, 1, 0, 1};
+        const uintptr_t ours[kCount] = {0, 1, 1, 2, 0, 5, 6, 1, 0, 1};
         for (int i = 0; i < kCount; ++i) Set(kWhich[i], ours[i]);
     }
     ~States() {
-        for (int i = 0; i < kCount; ++i) Set(kWhich[i], was[i]);
+        for (int i = kCount - 1; i >= 0; --i) Set(kWhich[i], was[i]);
     }
 };
 
@@ -968,12 +1003,11 @@ bool MakeThumbCamera() {
     return g_thumbCam != nullptr;
 }
 
+// The pictures stay with their models (06.12.2026, render targets kept as KeptPicture's): the showroom opened again
+// shows those at once
 void FreeThumbs() {
     FreeCarOf(g_thumbCar);
     LetThumbGo();
-    for (Thumb& t : g_thumbs)
-        if (void* tex = t.tex) Bury([tex] { G.textureDestroy(tex); });
-    g_thumbs.clear();
     g_thumbAsks.clear();
     g_thumbFailed.clear();
     g_thumbWant = -1;

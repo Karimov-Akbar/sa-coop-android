@@ -1,6 +1,7 @@
 #include "shared/ui/widgets/Widgets.h"
 
 #include <atomic>
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -20,7 +21,7 @@ struct Finger {
     float seenX = 0;                     // where the last frame saw it
 };
 struct Drag {
-    float x0, y0, dx;  // where it went down, how far it went across since the last frame
+    float x0, y0, dx, x;  // where it went down, how far it went across since the last frame, where it is
 };
 struct Tap {
     float x, y;
@@ -70,10 +71,17 @@ void H_drawControls(bool arg) {
     // what it draws of its buttons there is its own
     if (!g_capture || !Shown()) o_drawControls(arg);
 }
+// The game's help box, drawn after the HUD and our window with it (CHud::DrawAfterFade): it lay over the window's top
+// (12.12.2026). Its Process draws and counts its time in one: under the window it waits, and shows once that closes.
+void (*o_helpText)(void*) = nullptr;
+void H_helpText(void* widget) {
+    if (!g_capture || !Shown()) o_helpText(widget);
+}
 }  // namespace
 
 void InstallHooks() {
     game::Hook("_ZN15CTouchInterface7DrawAllEb", (void*)H_drawControls, (void**)&o_drawControls);  // logs a miss itself
+    game::Hook("_ZN15CWidgetHelpText7ProcessEv", (void*)H_helpText, (void**)&o_helpText);
 }
 
 std::atomic<bool> g_hold{false};
@@ -96,7 +104,7 @@ void BeginDialogFrame() {
     for (auto& [id, f] : g_fingers)
         if (f.down) {
             g_downs.push_back({f.x, f.y});
-            g_drags.push_back({f.x0, f.y0, f.x - f.seenX});
+            g_drags.push_back({f.x0, f.y0, f.x - f.seenX, f.x});
             f.seenX = f.x;
         }
 }
@@ -171,8 +179,41 @@ bool IconButton(float x, float y, float size, Icon icon, bool enabled) {
         bar(12.5f, 7, 1.5f, 2, left);
         break;
     }
+    case ICON_VOICE:
+    case ICON_MUTED:
+        bar(2, 6, 3, 4);         // the speaker's back
+        bar(5, 5, 1.5f, 6);      // its cone, widening
+        bar(6.5f, 4, 1.5f, 8);
+        if (icon == ICON_VOICE) {
+            bar(10, 6.5f, 1.2f, 3);  // two waves
+            bar(12.5f, 5, 1.2f, 6);
+        } else {
+            Line(x + 9.5f * u, y + 5.5f * u, x + 14 * u, y + 10.5f * u, 1.4f * u, c);  // a cross
+            Line(x + 14 * u, y + 5.5f * u, x + 9.5f * u, y + 10.5f * u, 1.4f * u, c);
+        }
+        break;
     }
     return enabled && Tapped(x, y, size, size);
+}
+
+bool Slider(float x, float y, float w, float h, float& value, float lo, float hi, float step, bool dim, float mark) {
+    float r = std::min(h * 0.3f, H() * 0.04f), x0 = x + r, x1 = x + w - r, cy = y + h * 0.5f;
+    bool held = false;
+    for (const Drag& d : g_drags)  // a finger that went down on it: wherever it slides now, the knob follows its x
+        if (Inside(d.x0, d.y0, x, y, w, h)) {
+            float t = std::clamp((d.x - x0) / std::max(1.0f, x1 - x0), 0.0f, 1.0f);
+            value = std::clamp(lo + std::round(t * (hi - lo) / step) * step, lo, hi);
+            held = true;
+        }
+    float t = (value - lo) / (hi - lo), kx = x0 + (x1 - x0) * t, th = std::max(2.0f, h * 0.1f);
+    Rect(x0, cy - th * 0.5f, x1, cy + th * 0.5f, kSaLine);
+    Rect(x0, cy - th * 0.5f, kx, cy + th * 0.5f, dim ? kSaSlate : kSaBlue);
+    if (mark >= lo && mark <= hi) {
+        float mx = x0 + (x1 - x0) * (mark - lo) / (hi - lo);
+        Rect(mx - th * 0.4f, cy - th * 2.5f, mx + th * 0.4f, cy + th * 2.5f, kSaMuted);
+    }
+    Disc(kx, cy, r, held ? 0xFFFFFFFF : dim ? kSaSlate : kSaBlue);
+    return held;
 }
 
 bool Tab(float x, float y, float w, float h, const std::string& label, bool active, float size) {

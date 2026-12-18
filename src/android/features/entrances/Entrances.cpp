@@ -102,6 +102,60 @@ void KeepWayOut(const Pool& pool) {
     }
 }
 
+// A house with no way out, off any mission, in a game of one's own too (the PC's OpenLockedHouse: Verdant Meadows, 10.11,
+// 17.11, #195). A save keeps every entrance's flags and link (CEntryExit::m_pLink +0x38 here, REA 13.12:
+// CEntryExitManager::LinkEntryExit), and a co-op save made with the host's flags of a house's door on its way out (the two
+// have one name) kept it shut for good: a guess, no such save was seen. The game's scripts shut no house their player
+// stands in but in a mission, so with no way out open and linked within 60 m the shut one is opened, and one that lost its
+// link gets the door of its name back (CEntryExitManager::Update shows and takes only a linked one).
+void OpenLockedHouse(const Pool& pool) {
+    static auto* flag = (const int32_t*)game::Addr("_ZN11CTheScripts14OnAMissionFlagE");
+    static auto* space = (const uint8_t*)game::Addr("_ZN11CTheScripts11ScriptSpaceE");
+    static auto* cutscene = (const uint8_t*)game::Addr("_ZN12CCutsceneMgr10ms_runningE");
+    static auto* doorState = (const int32_t*)game::Addr("_ZN17CEntryExitManager17ms_exitEnterStateE");
+    static auto getPad = game::Fn<void* (*)(int)>("_ZN4CPad6GetPadEi");
+    static uint64_t since = 0;
+    void* me = FindPlayerPed(-1);
+    int8_t area = me ? Field<int8_t>(me, kArea) : 0;
+    bool mission = flag && space && *flag > 0 && *flag < 339000 && *(const int32_t*)(space + *flag);
+    void* pad = getPad ? getPad(0) : nullptr;
+    if (area == 0 || mission || (cutscene && *cutscene) || (doorState && *doorState) || (pad && Field<int16_t>(pad, 0x110))) {
+        since = 0;  // CPad::DisablePlayerControls 0x110: a script holds the player
+        return;
+    }
+    if (!since) since = NowMs();
+    if (NowMs() - since < 3000) return;
+    since = NowMs();
+    auto* m = Field<uint8_t*>(me, 0x18);
+    game::CVector p = m ? *(game::CVector*)(m + 0x30) : Field<game::CVector>(me, 0x08);
+    auto link = [&](int i) -> uint8_t*& { return Field<uint8_t*>(Entry(pool, i), 0x38); };
+    std::vector<int> closed;
+    for (int i = 0; i < pool.size; ++i) {
+        if (pool.byteMap[i] < 0 || Field<int8_t>(Entry(pool, i), kAreaAt) != area) continue;
+        float x, y;
+        Center(Entry(pool, i), x, y);
+        if (std::fabs(x - p.x) > 60.0f || std::fabs(y - p.y) > 60.0f) continue;  // another house of this interior's number
+        if ((Field<uint16_t>(Entry(pool, i), kFlags) & kEnableAccess) && link(i)) return;  // a way out
+        closed.push_back(i);
+    }
+    for (int i : closed) {
+        int door = -1, doors = 0;
+        for (int k = 0; k < pool.size; ++k)
+            if (pool.byteMap[k] >= 0 && k != i && Field<int8_t>(Entry(pool, k), kAreaAt) == 0 &&
+                !strncasecmp((const char*)Entry(pool, i), (const char*)Entry(pool, k), 8))
+                door = k, ++doors;
+        bool relink = !link(i) && doors == 1 && *(const char*)Entry(pool, i);
+        if (!link(i) && !relink) continue;
+        uint16_t& f = Field<uint16_t>(Entry(pool, i), kFlags);
+        LOGW("Interior %d has no way out: entrance %d (%.8s) %s%s, opened again", area, i, (const char*)Entry(pool, i),
+             (f & kEnableAccess) ? "open" : "shut", relink ? " and without its door" : "");
+        f |= kEnableAccess;
+        if (!relink) continue;
+        link(i) = Entry(pool, door);
+        if (!link(door)) link(door) = Entry(pool, i);
+    }
+}
+
 void SendChanged() {
     Pool pool;
     if (!GetPool(pool)) return;
@@ -145,7 +199,9 @@ void Install() {
 void Update() {
     auto& s = net::Net();
     Pool pool;
-    if (!s.Online() || !FindPlayerPed || !FindPlayerPed(-1) || !GetPool(pool)) return;
+    if (!FindPlayerPed || !FindPlayerPed(-1) || !GetPool(pool)) return;
+    if (!s.Online() || s.IsHost()) OpenLockedHouse(pool);  // a partner's: KeepWayOut
+    if (!s.Online()) return;
     if (!s.IsHost() && g_restarts != game::overlay::Restarts()) {  // a save loaded: the host's flags over ours again
         g_restarts = game::overlay::Restarts();
         for (auto& [i, flags] : g_host) {

@@ -10,7 +10,11 @@ namespace coop::exits {
 void LogLastExits();   // game thread (Java), once: the last three ends of this app's process
 std::string Memory();  // "свободно 812 из 5524 МБ, игра 1430 МБ": any thread
 // The app's last run was closed by the player (swiped away, its own quit), not by a crash or the system. False when
-// Android does not tell (before 11, no context yet). Java: a thread the VM knows.
+// Android does not tell (before 11, no context yet). The launcher ends the process a quit left alive (LauncherActivity):
+// that is the player's too. Java: a thread the VM knows.
 bool LastClosedByPlayer();
+// SA:COOP's launcher (src/android-launcher) in the place of this game: its activity alone in the app's task, with this
+// process's number, which it ends. False: this APK has none, nothing changed. Java: a thread the VM knows.
+bool ToLauncher();
 
 }  // namespace coop::exits

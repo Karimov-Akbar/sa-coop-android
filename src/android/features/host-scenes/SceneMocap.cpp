@@ -69,10 +69,12 @@ char g_names[kNumClips][12], g_walkNames[kNumWalks][12];
 float g_walkSpeed[kNumWalks];
 size_t g_loaded = 0, g_walks = 0;
 
-// the bones of a ped's skeleton but the jaw and brows: the cutscene faces' rig (5001+) and the thumbs are not on it
+// the bones of a ped's skeleton but the jaw and brows: the cutscene faces' rig (5001+) and the thumbs are not on it. Nor
+// the breasts (301, 302): CJ's are helpers at the upper arms, turned 80-130 degrees from a ped's standing in these
+// clips, and a partner in any skin had a crumpled chest (#191 of the PC mod); without a track they keep the standing's
 bool BodyBone(int tag) {
     return (tag >= 0 && tag <= 5) || (tag >= 21 && tag <= 26) || (tag >= 31 && tag <= 36) || (tag >= 41 && tag <= 44) ||
-           (tag >= 51 && tag <= 54) || tag == 201 || tag == 301 || tag == 302;
+           (tag >= 51 && tag <= 54) || tag == 201;
 }
 
 struct Key {

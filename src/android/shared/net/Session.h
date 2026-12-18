@@ -38,12 +38,14 @@ public:
     uint8_t MyId() const { return m_myId; }
     uint8_t HostId() const { return m_hostId; }
     const std::string& FailReason() const { return m_failReason; }
+    // the last session ended by the network: no kick, no stop of the host's server, not our own leaving
+    bool Dropped() const { return m_dropped; }
     const std::string& ServerName() const { return m_serverName; }
     const std::string& Invite() const { return m_invite; }  // the server's invite code, empty until it is known
     bool TeleportAllowed() const { return IsHost() || m_partnerTeleport; }  // the host's choice for /tp and /tphere
     bool PartnerTeleport() const { return m_partnerTeleport; }
     bool FriendlyFire() const { return m_friendlyFire; }  // the host's choice: the players can hurt each other
-    bool PartnerCheats() const { return m_partnerCheats; }  // the host's choice: its partners' cheat codes work
+    bool PartnerCheats() const { return m_partnerCheats; }  // the host's choice: cheat codes work (0.3.6: off is off for the host too)
     bool SharedLife() const { return m_sharedLife; }  // the host's choice: a partner's death fails the host's story mission
     // the host plays on a phone (its server runs in its game): its world comes as no PC save, its story as G_HOST_VARS
     bool PhoneHost() const { return Online() && m_phoneHost; }
@@ -77,6 +79,8 @@ public:
 private:
     void HandleService(uint8_t id, Reader& r);
     void Ended(const std::string& reason);  // the connection is over: the state, the peers, onOffline
+    void Open(const std::string& host, uint16_t port);  // the connection with the names and password set
+    void ForgetRejoin() { m_rejoinUntil = 0, m_rejoining = false; }
 
     NetClient m_client;
     State m_state = State::Offline;
@@ -95,6 +99,13 @@ private:
     uint32_t m_worldCrc = 0;
     std::string m_worldLabel;
     int m_worldRetries = 0;
+    // A partner's way back after its connection dropped: the same code or address again for a minute, an attempt 3 s
+    // after the drop and 5 s after each failed one, quietly (the PC's Flow, 0.3.6). The host's world comes anew, as at
+    // any join.
+    std::string m_lastHost;
+    uint16_t m_lastPort = 0;
+    bool m_dropped = false, m_rejoining = false;
+    uint64_t m_rejoinUntil = 0, m_rejoinAt = 0;
 };
 
 Session& Net();

@@ -6,7 +6,7 @@ CI only: the files of the draft release "ci-inputs" that a whole APK needs, into
 
   * game.apk: the game's APK of 2.11.311, joined from its pieces game.apk.000, .001, ... (a release file must be under
     2 GiB) and checked against game.apk.sha256 ("<sha256>  <bytes>");
-  * libAML.so and libSkyGFXMobile64.so as they are.
+  * libAML.so, libSkyGFXMobile64.so and pc-textures.zip (android_patch.py --textures) as they are.
 The draft is never published: only the owner and the repository's own workflows see it. The token goes only to
 api.github.com: the asset's download is a redirect to a signed address that refuses a second authorization.
 """
@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 TAG = "ci-inputs"
-WHOLE = ("libAML.so", "libSkyGFXMobile64.so")
+WHOLE = ("libAML.so", "libSkyGFXMobile64.so", "pc-textures.zip")
 
 if len(sys.argv) != 2:
     sys.exit(__doc__)

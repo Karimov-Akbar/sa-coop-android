@@ -39,8 +39,9 @@ void Label(float x, float y, const std::string& text, float size, uint32_t argb)
 bool Item(float x, float y, float w, float h, const std::string& label, bool enabled = true, bool lit = false, float size = 0.042f);
 bool Tab(float x, float y, float w, float h, const std::string& label, bool active, float size = 0.042f);
 // a small square with an icon, as the PC's F2 buttons: a pistol (a weapon to give), the HUD's money sign (money to give),
-// an arrow to the right (over to that player) or to the left (that player over to us); true when tapped
-enum Icon { ICON_GUN, ICON_MONEY, ICON_GO, ICON_CALL };
+// an arrow to the right (over to that player) or to the left (that player over to us), a speaker (that player's voice;
+// crossed out: not heard); true when tapped
+enum Icon { ICON_GUN, ICON_MONEY, ICON_GO, ICON_CALL, ICON_VOICE, ICON_MUTED };
 bool IconButton(float x, float y, float size, Icon icon, bool enabled);
 // a row of a list: the chosen one on a lighter ground in light blue, a marked one (worn, playing) green; true when tapped
 bool Choice(float x, float y, float w, float h, const std::string& label, bool chosen, bool marked, float size = 0.032f);
@@ -48,6 +49,10 @@ bool Choice(float x, float y, float w, float h, const std::string& label, bool c
 void TextBox(float x, float y, float w, float h, std::string* value, const std::string& title, bool digits = false,
              bool password = false, const std::string& placeholder = "");
 int Selector(float x, float y, float w, float h, const std::string& text);  // -1 or +1 when an arrow was tapped
+// A slider for a finger: a finger put down anywhere in the box puts the knob under it and drags it while it stays down,
+// wherever it slides (the box may be taller than the track: a target a finger finds). value in lo..hi by step; true while
+// a finger holds it. dim: drawn grey (its value is not in use now); mark: a value lo..hi with a short line across the track
+bool Slider(float x, float y, float w, float h, float& value, float lo, float hi, float step, bool dim = false, float mark = -1.0f);
 bool Checkbox(float x, float y, float w, float h, const std::string& label, bool& value);
 
 }  // namespace coop::ui::w

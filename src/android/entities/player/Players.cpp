@@ -530,7 +530,7 @@ WireCommon Common(void* me) {
         c.weapon = type >= 0 && type <= 255 ? (uint8_t)type : 0;
         c.ammo = (uint16_t)std::clamp(Field<int32_t>(me, kWeapons + slot * kWeaponSize + kWeaponAmmo), 0, 65535);
     }
-    c.area = Field<int8_t>(me, kArea);
+    c.area = game::PlayerArea(me);
     c.wanted = WantedLevel();
     float r = Field<float>(me, kRotation);
     c.cam.front = {-std::sin(r), std::cos(r), 0.0f};
@@ -843,28 +843,50 @@ void SendOurs() {
         st.ammo = (uint16_t)std::clamp(Field<int32_t>(me, kWeapons + slot * kWeaponSize + kWeaponAmmo), 0, 65535);
     }
     bool inAir = Field<uint8_t>(me, kFlags1) & 2, ducking = Field<uint8_t>(me, kFlags3) & 4;
-    st.area = Field<int8_t>(me, kArea);
+    st.area = game::PlayerArea(me);
     st.moveState = (uint8_t)Field<int32_t>(me, kMoveState);
     st.wanted = WantedLevel();
     // The touch controls fill no pad state the PC could replay: F_TASK_WALK has the receiver make the stick from the
     // speed and the heading, as for a player a door's walk-in moves (Players::ApplyRemote of the PC)
     static auto jetpackTask = game::Fn<void* (*)(void*)>("_ZNK16CPedIntelligence14GetTaskJetPackEv");
+    static auto swimTask = game::Fn<void* (*)(const void*)>("_ZNK16CPedIntelligence11GetTaskSwimEv");
     static auto* doorState = (const int32_t*)game::Addr("_ZN17CEntryExitManager17ms_exitEnterStateE");
     void* intel = Field<void*>(me, kIntelligence);
     st.flags = WireOnFoot::F_TASK_WALK | (ducking ? WireOnFoot::F_DUCKING : 0) | (inAir ? WireOnFoot::F_IN_AIR : 0) |
                (health <= 0.0f ? WireOnFoot::F_DEAD : 0) | (train ? WireOnFoot::F_IN_TRAIN : 0) |
                (intel && jetpackTask && jetpackTask(intel) ? WireOnFoot::F_JETPACK : 0) |
+               // the others put theirs by us at the surface (UpToSurface): ours swims (CPedIntelligence::GetTaskSwim)
+               (intel && swimTask && swimTask(intel) ? WireOnFoot::F_SWIMMING : 0) |
                (Field<int32_t>(me, 0x91C) == 330 ? WireOnFoot::F_PHONE : 0);  // CPed::m_nWeaponModelId: the phone of a call
     st.flags2 = doorState && *doorState != 0 ? 1 : 0;  // F2_DOOR: through an entrance (CEntryExitManager::ms_exitEnterState)
     if (st.moveState == 7) st.pad.buttons |= proto::WirePad::B_CROSS;  // sprint
     st.pad.buttons |= Buttons(me);
+    // Our crouch as a press of the crouch key (B_SHOCKL), on each change of it: the PC toggles its copy's crouch on that
+    // press, and the touch button fills no pad, so it only put the difference right after 0.4 s: our copy there crouched
+    // and stood up late (08.12). Held two states (one lost on the way is no lost press), released one before the next.
+    // A change while off foot (in a car, where the key is the horn) is taken as it is, not pressed.
+    {
+        static bool sentDuck = false;
+        static int held = 0, gap = 0, owed = 0;
+        static uint64_t lastMs = 0;
+        uint64_t now = NowMs();
+        if (now - lastMs > 500) sentDuck = ducking, held = gap = owed = 0;  // back on foot: nothing to press
+        lastMs = now;
+        if (ducking != sentDuck) sentDuck = ducking, owed = std::min(owed + 1, 3);
+        if (!held && !gap && owed) --owed, held = 2;
+        if (held) {
+            st.pad.buttons |= proto::WirePad::B_SHOCKL;
+            if (!--held) gap = 1;
+        } else if (gap) {
+            --gap;
+        }
+    }
     if (GameStands()) st.vel = {}, st.pad.buttons = 0;  // no walk and no button from under the game's menu
     st.cam.front = {-std::sin(st.rotation), std::cos(st.rotation), 0.0f};
     st.cam.sourceOffset = {std::sin(st.rotation) * 3.0f, -std::cos(st.rotation) * 3.0f, 1.0f};
     // Under the water (the swim task's state 4) a PC's copy of us steers by this camera, as its mouse steers its own
     // player there: it turns to the front's heading and tilts to its rise (the PC's CTaskSimpleSwim::ProcessControlInput).
     // Along our way then: level, it swam level while it was pulled down after us.
-    static auto swimTask = game::Fn<void* (*)(const void*)>("_ZNK16CPedIntelligence11GetTaskSwimEv");
     if (void* swim = intel && swimTask ? swimTask(intel) : nullptr; swim && Field<int16_t>(swim, 0x12) == 4)
         if (float speed = std::sqrt(st.vel.x * st.vel.x + st.vel.y * st.vel.y + st.vel.z * st.vel.z); speed > 0.5f)
             st.cam.front = {st.vel.x / speed, st.vel.y / speed, st.vel.z / speed};
@@ -998,6 +1020,12 @@ void HoldWeapon(Copy& c) {
         if (model > 0 && !game::ModelReady(model)) return;                     // next frame
     Cmd(0x01B2).I(c.handle).I(w).I(9999).Run();  // GIVE_WEAPON_TO_CHAR
     Cmd(0x01B9).I(c.handle).I(w).Run();          // SET_CURRENT_CHAR_WEAPON
+    // Tied on to a vehicle (aboard a boat, in a pickup's bed) the command's choice is never taken: CPlayerPed::
+    // ProcessWeaponSwitch returns at m_pAttachedTo (REA 0x5B7C38). Its owner's new gun on the deck stays out of its hands
+    // (the PC's, 08.12): in hand at once.
+    static auto setWeapon = game::Fn<void (*)(void*, int)>("_ZN4CPed16SetCurrentWeaponE11eWeaponType");
+    if (void* ped = GetPed ? GetPed(c.handle) : nullptr; ped && setWeapon && Field<void*>(ped, kAttachedTo) && !InCar(ped))
+        setWeapon(ped, w);
     c.weapon = w;
 }
 
@@ -1039,7 +1067,7 @@ bool WeDance() {
 }
 CVector DanceSide(const WireOnFoot& st) {
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
-    if (!me || InCar(me) || st.area != Field<int8_t>(me, kArea) || !WeDance()) return {};
+    if (!me || InCar(me) || st.area != game::PlayerArea(me) || !WeDance()) return {};
     CVector p = PedPos(me);
     float dx = st.pos.x - p.x, dy = st.pos.y - p.y;
     if (dx * dx + dy * dy > 1.0f || std::fabs(st.pos.z - p.z) > 1.5f) return {};
@@ -1104,9 +1132,13 @@ void DrivePlayer(Copy& c, void* ped, bool entering) {
     // 0.07 of the time step a call, and the task forgets a command under 0.1 after each of its steps (SetMoveAnim): at
     // 60 frames a second the command never gets past that, and the copy slid, pulled after an owner who walked or
     // stepped aside with its gun up. Set whole before the game's call, which then finds nothing left to ease (as a
-    // person's copy has it, Peds' ApplyMirror): the task steps it ahead, back and aside by its own animations. Not with
-    // a first-person weapon (the flags' bit 2): the game gives that one no steps.
-    if (ownAxes && !(Field<uint8_t>(gunInfo, 0x18) & 4)) {
+    // person's copy has it, Peds' ApplyMirror): the task steps it ahead, back and aside by its own animations. A
+    // first-person weapon (the flags' bit 2: a sniper rifle, a rocket launcher, the camera) too: this build's
+    // PlayerControlZeldaWeapon hands such a gun task no stick at all (REA 0x68B220), while the PC's reads it in the scope
+    // (Using1stPersonWeaponMode, gta-reversed), and the PC's player walked there while its copy here slid in the aim's
+    // pose (video 08.12). The steps are the default group's gun-move animations whatever the weapon (SetMoveAnim, REA
+    // 0x6165D0: no test of bit 2), and the game's own call only eases the command set here, as for the others.
+    if (ownAxes) {
         float x = ownX / 128.0f, y = ownY / 128.0f, len = std::hypot(x, y);
         // A phone's owner has no stick, and the one made from its speed is a walk's 60: the task plays its steps as fast
         // as the command is long (SetMoveAnim: the gun's move speed times it), so at 0.47 the feet went at half the pace
@@ -1140,6 +1172,13 @@ void DrivePlayer(Copy& c, void* ped, bool entering) {
     // into cars its states seat it (SitInCar)
     in.buttons = st.pad.buttons & (uint16_t)~copyped::kBlock;
     if (!(in.buttons & proto::WirePad::B_RS1)) in.buttons &= ~proto::WirePad::B_TRIANGLE;
+    // Its crouch by its owner's state, not by its key: this build's player code crouches on the key's press on the run,
+    // the PC's does not, and the copy of a PC player pressing it on the run crouched here (08.12). The key is "pressed"
+    // while the state and the copy differ: the game's own toggle at once, its own animation; one the game refuses the
+    // duck task puts right after 0.4 s (OnFootFlags). On foot only: in a car the same key is the horn.
+    in.buttons &= (uint16_t)~proto::WirePad::B_SHOCKL;
+    if (!InCar(ped) && ((st.flags & WireOnFoot::F_DUCKING) != 0) != ((Field<uint8_t>(ped, kFlags3) & 4) != 0))
+        in.buttons |= proto::WirePad::B_SHOCKL;
     // Its jump key with its target button and no gun in its hands is a fight's block in its game (the PC's
     // CTaskSimplePlayerOnFoot::ProcessPlayerWeapon: command 2), not a jump: the copy jumped where its owner blocked.
     if ((in.buttons & proto::WirePad::B_RS1) && (in.buttons & proto::WirePad::B_SQUARE) && st.weapon <= 15 && !jetpack)
@@ -1173,7 +1212,7 @@ void DrivePlayer(Copy& c, void* ped, bool entering) {
     float ground = findGroundZ ? findGroundZ(target.x, target.y, target.z + 1.0f, &found, nullptr) : 0.0f;
     void* me = FindPlayerPed(-1);
     CVector mine = me ? PedPos(me) : CVector{};
-    bool groundless = !me || st.area != Field<int8_t>(me, kArea) || !found || std::hypot(target.x - mine.x, target.y - mine.y) > 150.0f;
+    bool groundless = !me || st.area != game::PlayerArea(me) || !found || std::hypot(target.x - mine.x, target.y - mine.y) > 150.0f;
     bool sunk = found && cur.z < ground + 0.3f && target.z > ground + 0.5f;
     static auto updateRw = game::Fn<void (*)(void*)>("_ZN7CEntity14UpdateRwMatrixEv");
     auto* m = Field<uint8_t*>(ped, kMatrix);
@@ -1871,6 +1910,29 @@ void H_animGroups(void* ped) {
 // next target's, and nothing else reads it (REA, 28.11). With friendly fire the copies stay targets.
 bool* g_noPlayerTargets = nullptr;  // CGameLogic::bPlayersCannotTargetEachother
 
+// Getting in, a ped stops the car for itself (CTaskComplexEnterCar::PrepareVehicleForPedEnter, REA 0x636338: the
+// autopilot's cruise speed, CVehicle +0x500, to 0, the old one kept in the task +0x64), and the task gives it back at its
+// end only when the one who got in is no player (CreateSubTask's TASK_FINISHED, 0x634F80): in the game a player takes a
+// driver's seat, or a passenger's in a script's car the script drives on. The passenger button seats a player beside any
+// driver, and the passer-by at the wheel stood there for good (the PC's #182). Beside a passer-by of the street (CPed
+// +0x548: 1) in a car of the street (CVehicle +0x610: random 1, parked 3) the speed comes back for a player too (ours, or
+// another player's copy). The task's car +0x18.
+static void* (*o_enterCarSubTask)(void*, int, void*) = nullptr;
+static void* H_enterCarSubTask(void* task, int type, void* ped) {
+    void* sub = o_enterCarSubTask(task, type, ped);
+    if (type != 1302 || !ped || Field<int32_t>(ped, 0x720) >= 2 || !InCar(ped)) return sub;  // TASK_FINISHED, a player got in
+    void* v = Field<void*>(task, 0x18);
+    float speed = Field<float>(task, 0x64);  // -1 when the car had none to keep
+    void* driver = v && Field<void*>(ped, kPedVehicle) == v ? Field<void*>(v, kCarDriver) : nullptr;
+    if (!driver || driver == ped || Field<int32_t>(driver, 0x720) < 2 || speed < 1.0f || Field<uint8_t>(v, 0x500) != 0) return sub;
+    // a mission's driver or car (and the other game's car: a mission one here) is its script's to drive on
+    int by = Field<uint8_t>(v, 0x610);
+    if (Field<uint8_t>(driver, 0x548) != 1 || (by != 1 && by != 3)) return sub;
+    Field<uint8_t>(v, 0x500) = (uint8_t)std::min(speed, 255.0f);
+    LOGI("A player got in beside a passer-by at the wheel: its cruise speed %d back", (int)speed);
+    return sub;
+}
+
 void Install() {
     FindPlayerPed = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
     GetPed = game::Fn<void* (*)(int)>("_ZN6CPools6GetPedEi");
@@ -1885,6 +1947,7 @@ void Install() {
     GetPedRefFn = game::Fn<decltype(GetPedRefFn)>("_ZN6CPools9GetPedRefEP4CPed");
     GetVehicleRefFn = game::Fn<decltype(GetVehicleRefFn)>("_ZN6CPools13GetVehicleRefEP8CVehicle");
     game::Hook("_ZN11CTheScripts13RemoveThisPedEP4CPed", (void*)H_removeThisPed, (void**)&o_removeThisPed);
+    game::Hook("_ZN20CTaskComplexEnterCar13CreateSubTaskEiP4CPed", (void*)H_enterCarSubTask, (void**)&o_enterCarSubTask);
     if (DoorPos)
         game::Hook("_ZN13CCarEnterExit17GetNearestCarDoorERK4CPedRK8CVehicleR7CVectorRi", (void*)H_nearestDoor, (void**)&o_nearestDoor);
     g_groups = (uint8_t*)game::Addr("_ZN10CPedGroups9ms_groupsE");
@@ -2266,7 +2329,7 @@ void Draw() {
     // flies one (and from farther: a toy is small), within 70 m of the camera and fading over the last 20. From our
     // player's place and flat on the map before, the tag of a player on a roof a block away came and went at once.
     CVector eye = Field<CVector>(camera + 0x178 + camera[0x5F] * 0x228, 0x174);  // the active camera's source (FillAim)
-    int8_t area = Field<int8_t>(me, kArea);
+    int8_t area = game::PlayerArea(me);
     auto faded = [](uint32_t argb, float a) { return (argb & 0xFFFFFF) | ((uint32_t)((float)(argb >> 24) * a) << 24); };
     for (auto& [id, c] : g_copies) {
         void* ped = c.handle >= 0 ? GetPed(c.handle) : nullptr;
@@ -2335,7 +2398,7 @@ bool WeInherit(uint8_t leaving) {
         // its world counted itself, the others did not, and two games kept the same things (the PC's 10.11 audit)
         if (void* me = NowMs() - g_lastStateMs < 3000 && FindPlayerPed ? FindPlayerPed(-1) : nullptr) {
             CVector p = PedPos(me);
-            take(s.MyId(), p.x, p.y, Field<int8_t>(me, kArea));
+            take(s.MyId(), p.x, p.y, game::PlayerArea(me));
         }
         for (auto& [id, c] : g_copies)
             if (c.hasState && NowMs() - c.recvMs < 3000) take(id, c.st.pos.x, c.st.pos.y, c.st.area);
@@ -2729,9 +2792,37 @@ bool PassengerShown() {
         Field<float>(me, kHealth) <= 0.0f || EnteringCar(me))
         return false;
     CVector p = PedPos(me);
-    if (OthersDistance(p.x, p.y, p.z, Field<int8_t>(me, kArea)) > 15.0f) return false;  // riding together
+    if (OthersDistance(p.x, p.y, p.z, game::PlayerArea(me)) > 15.0f) return false;  // riding together
     if (NowMs() - g_pickMs > 250) g_pickMs = NowMs(), g_pick = PickSeat(me);
     return g_pick.car >= 0;
+}
+
+// A swimmer gets into the Skimmer, the Vortex, the Sea Sparrow or the Leviathan only from right at its door: in water the
+// entry's walk to the door is a 1 ms pause that counts only within 0.5 m of it (CTaskComplexGoToCarDoorAndStandStill).
+// The game's own enter key first has the swim carry the player there (CPlayerInfo::Process, REA 0x4AED98: the swim's
+// target point +0x1C and 5 s for it +0x6C) and queues the entry behind the swim. The passenger button gave the entry
+// alone, and in water it ended at once (the PC's #181). The same as the enter key here, for a front seat: in water the
+// entry takes only the front doors. CTaskComplexEnterCarAsPassenger is 0x70 bytes here (its Clone).
+static bool SwimToSeat(void* me, void* v, int seat) {
+    static auto swimTask = game::Fn<void* (*)(const void*)>("_ZNK16CPedIntelligence11GetTaskSwimEv");
+    static auto taskNew = game::Fn<void* (*)(size_t)>("_ZN5CTasknwEm");
+    static auto enterTask = game::Fn<void (*)(void*, void*, int, bool)>("_ZN31CTaskComplexEnterCarAsPassengerC1EP8CVehicleib");
+    static auto setTask = game::Fn<void (*)(void*, void*, int, bool)>("_ZN12CTaskManager7SetTaskEP5CTaskib");
+    if (!swimTask || !taskNew || !enterTask || !setTask || !TargetDoor || !DoorPos || (Field<uint8_t>(me, 0x584) & 1)) return false;
+    int model = Field<int16_t>(v, kModel);  // bIsStanding above: not on the bottom of the shallows
+    if (model != 460 && model != 539 && model != 447 && model != 417) return false;
+    void* mind = Field<void*>(me, kIntelligence);
+    void* swim = mind ? swimTask(mind) : nullptr;
+    int door = TargetDoor(v, seat);
+    if (!swim || (door != 8 && door != 10)) return false;  // CAR_DOOR_RF, CAR_DOOR_LF
+    void* task = taskNew(0x70);
+    if (!task) return false;
+    enterTask(task, v, door, false);  // its door as the seat, as the script's
+    Field<CVector>(swim, 0x1C) = DoorPos(v, door);  // CTaskSimpleSwim::m_vecPos
+    Field<uint32_t>(swim, 0x6C) = 5000;             // m_nTimeStep
+    setTask((uint8_t*)mind + 8, task, 3, false);  // TASK_PRIMARY_PRIMARY
+    LOGI("Passenger button in water: swimming to door %d of model %d for seat %d", door, model, seat);
+    return true;
 }
 
 void EnterAsPassenger() {
@@ -2739,6 +2830,7 @@ void EnterAsPassenger() {
     void* me = FindPlayerPed(-1);
     g_pick = PickSeat(me);
     if (g_pick.car < 0) return;
+    if (void* car = GetVehicle(g_pick.car); car && SwimToSeat(me, car, g_pick.seat)) return;
     Cmd(0x05CA).I(GetPedRefFn(me)).I(g_pick.car).I(10000).I(g_pick.seat).Run();  // TASK_ENTER_CAR_AS_PASSENGER
     LOGI("A passenger seat (%d) of car %d", g_pick.seat, g_pick.car);
 }
@@ -2752,7 +2844,7 @@ void DrawRadarArrows() {
     float orientation = std::atan2(north.x, north.y);
     for (auto& [id, c] : g_copies) {
         void* ped = c.handle >= 0 && c.blip >= 0 ? GetPed(c.handle) : nullptr;
-        if (!ped || Field<int8_t>(ped, kArea) != Field<int8_t>(me, kArea)) continue;
+        if (!ped || Field<int8_t>(ped, kArea) != game::PlayerArea(me)) continue;
         void* e = InCar(ped) ? Field<void*>(ped, kPedVehicle) : ped;
         auto* m = Field<uint8_t*>(e, kMatrix);
         if (!m) continue;
@@ -2832,6 +2924,112 @@ void MovedBy(const Copy* by, float x, float y, int8_t area, const CVector& was) 
     game::radar::UseStreetDoor(area, x, y, street ? by->street.x : was.x, street ? by->street.y : was.y);
 }
 
+namespace {
+// Our CJ comes over in his vehicle (/tp, /tphere; the PC's #187, 06.12): SET_CHAR_COORDINATES carried it there as it was,
+// tilted the way it drove, its middle a metre from the other player's: on a wooded slope it stood on its nose in the
+// hill. The ground there is loaded first (LOAD_SCENE, as a script's move does), then the vehicle stands level and at rest
+// on a free spot by the other player with room for it (its right, left, back, front, then between), facing the way that
+// one faces. CColModel's bounding box at 0 and 0xC as the PC's (REA, CColModel::CColModel). False: no such spot (up in the
+// air, among walls), and the move goes as before.
+bool ComeOverInVehicle(void* v, const CVector& at, float heading) {
+    static auto colModel = game::Fn<void* (*)(void*)>("_ZN7CEntity11GetColModelEv");
+    static auto findGround = game::Fn<float (*)(float, float, float, bool*, void**)>("_ZN6CWorld21FindGroundZFor3DCoordEfffPbPP7CEntity");
+    static auto clearLine = game::Fn<bool (*)(const CVector&, const CVector&, bool, bool, bool, bool, bool, bool, bool)>(
+        "_ZN6CWorld21GetIsLineOfSightClearERK7CVectorS2_bbbbbbb");
+    void* col = v && Field<int32_t>(v, 0x738) != 6 && colModel ? colModel(v) : nullptr;  // a train (subclass 6) keeps to its rails
+    if (!col || !findGround || !clearLine || !GetVehicleRefFn) return false;
+    CVector lo = Field<CVector>(col, 0x00), hi = Field<CVector>(col, 0x0C);
+    float hw = std::max(-lo.x, hi.x), hl = std::max(-lo.y, hi.y);
+    Cmd(0x03CB).F(at.x).F(at.y).F(at.z).Run();  // LOAD_SCENE
+    bool found = false;
+    float ground = findGround(at.x, at.y, at.z + 1.0f, &found, nullptr);
+    if (!found || at.z - ground > 3.0f) return false;  // the other one up in the air
+    float fx = -std::sin(heading), fy = std::cos(heading), rx = std::cos(heading), ry = std::sin(heading);
+    static const float kSpots[8][2] = {{1, 0}, {-1, 0}, {0, -1}, {0, 1}, {1, -1}, {-1, -1}, {1, 1}, {-1, 1}};
+    for (auto [sx, sy] : kSpots) {
+        float px = at.x + rx * sx * (hw + 1.4f) + fx * sy * (hl + 1.4f), py = at.y + ry * sx * (hw + 1.4f) + fy * sy * (hl + 1.4f);
+        bool ok = false;
+        float z = findGround(px, py, ground + 3.0f, &ok, nullptr);
+        if (!ok || std::fabs(z - ground) > 2.0f) continue;
+        // nothing between the other player and the spot, and none of the vehicle's corners in a wall, a tree or a car
+        // (buildings, vehicles, objects), and no car on the spot between those lines (IS_AREA_OCCUPIED, cars only)
+        CVector mid{px, py, z + 1.0f}, from{at.x, at.y, ground + 1.0f};
+        bool room = clearLine(from, mid, true, true, false, true, false, true, false);
+        for (int c = 0; room && c < 4; ++c) {
+            float cx = (c & 1) ? hw : -hw, cy = (c & 2) ? hl : -hl;
+            CVector corner{px + rx * cx + fx * cy, py + ry * cx + fy * cy, z + 1.0f};
+            room = clearLine(mid, corner, true, true, false, true, false, true, false);
+        }
+        if (!room || Cmd(0x0339).F(px - 1.0f).F(py - 1.0f).F(z - 0.3f).F(px + 1.0f).F(py + 1.0f).F(z + 2.0f).I(0).I(1).I(0).I(0).I(0).Run())
+            continue;
+        int h = GetVehicleRefFn(v);
+        Cmd(0x00AB).I(h).F(px).F(py).F(z).Run();             // SET_CAR_COORDINATES: its wheels on the ground there
+        Cmd(0x0175).I(h).F(heading * 57.29578f).Run();       // SET_CAR_HEADING: level
+        Field<CVector>(v, kMoveSpeed) = CVector{}, Field<CVector>(v, 0x74) = CVector{};  // CPhysical::m_vecTurnSpeed
+        LOGI("Came over in vehicle %d beside the other player (%+.0f, %+.0f)", Field<int16_t>(v, kModel), sx, sy);
+        return true;
+    }
+    LOGI("Came over in vehicle %d: no room for it beside the other player", Field<int16_t>(v, kModel));
+    return false;
+}
+
+// our CJ moved by SET_CHAR_COORDINATES in his vehicle (no room by the other player): the vehicle stands level, at rest
+void LevelOwnVehicle(void* me) {
+    void* v = InCar(me) ? Field<void*>(me, kPedVehicle) : nullptr;
+    uint8_t* m = v && Field<int32_t>(v, 0x738) != 6 ? Field<uint8_t*>(v, kMatrix) : nullptr;
+    if (!m || !GetVehicleRefFn) return;
+    const CVector& f = *(const CVector*)(m + 0x10);
+    Cmd(0x0175).I(GetVehicleRefFn(v)).F(std::atan2(-f.x, f.y) * 57.29578f).Run();  // SET_CAR_HEADING
+    Field<CVector>(v, kMoveSpeed) = CVector{}, Field<CVector>(v, 0x74) = CVector{};
+}
+
+// A place by a player who swims, for ours to be put at (the PC's UpToSurface: /tp, /tphere, a respawn by the host). The
+// game lets a person swim only within 3 m of the surface or once it touches water (CWaterLevel::GetWaterLevel with
+// physicalFlags.bTouchingWater, CPed::ProcessBuoyancy): ours put by a diver walked on the sea bed as on land (the PC's
+// #214, a chat of 17.12). It goes up to the surface over that place and swims there. Only by a swimmer: a dry place under
+// the sea's level (a tunnel) keeps its height. mid: the body's middle; true: it went up.
+bool SurfaceBy(const Copy& by, float x, float y, float& mid) {
+    static auto waterLevel = game::Fn<bool (*)(float, float, float, float*, bool, CVector*)>("_ZN11CWaterLevel13GetWaterLevelEfffPfbP7CVector");
+    float level = 0.0f;
+    if (!by.hasState || !(by.st.flags & WireOnFoot::F_SWIMMING) || !waterLevel || !waterLevel(x, y, mid, &level, true, nullptr) ||
+        level - mid <= 1.0f)
+        return false;
+    LOGI("By a swimming player %.1f m under the surface: put at the surface instead", level - mid);
+    mid = level;
+    return true;
+}
+
+// The move to that player: in a vehicle out in the street beside it (ComeOverInVehicle), else to `x, y, z` (the feet) as
+// before. By a swimmer: at the surface over a diver's place, and out of any vehicle but a boat, which ComeOverInVehicle
+// would set on the sea bed under it.
+void ComeOver(const Copy* by, float x, float y, float z, int8_t area) {
+    void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
+    bool swims = by && by->hasState && (by->st.flags & WireOnFoot::F_SWIMMING);
+    if (float mid = z + 1.0f; swims && SurfaceBy(*by, x, y, mid)) z = mid - 1.0f;
+    if (me && swims && InCar(me) && GetPedRefFn) {
+        void* v = Field<void*>(me, kPedVehicle);
+        if (v && Field<int32_t>(v, 0x738) != 5)  // VEHICLE_TYPE_BOAT stays under us
+            Cmd(0x0362).I(GetPedRefFn(me)).F(x).F(y).F(z).Run();  // WARP_CHAR_FROM_CAR_TO_COORD: the vehicle stays
+    }
+    if (me && !swims && InCar(me) && area == 0 && by && by->hasState && GetPedRefFn) {
+        Cmd(0x04BB).I(0).Run();                      // SET_AREA_VISIBLE
+        Cmd(0x0860).I(GetPedRefFn(me)).I(0).Run();   // SET_CHAR_AREA_VISIBLE
+        if (ComeOverInVehicle(Field<void*>(me, kPedVehicle), CVector{by->st.pos.x, by->st.pos.y, by->st.pos.z}, by->st.rotation)) return;
+    }
+    MoveTo(x, y, z, area);
+    if (me) LevelOwnVehicle(me);
+}
+}  // namespace
+
+void LevelOwnVehicle() {
+    if (void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr) LevelOwnVehicle(me);
+}
+
+bool UpToSurface(uint8_t by, float x, float y, float& mid) {
+    auto it = g_copies.find(by);
+    return it != g_copies.end() && SurfaceBy(it->second, x, y, mid);
+}
+
 bool GoTo(uint8_t id) {
     auto it = g_copies.find(id);
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
@@ -2839,7 +3037,7 @@ bool GoTo(uint8_t id) {
     const WireOnFoot& st = it->second.st;
     CVector was = PedPos(me);
     float side = net::Net().Peers().size() > 2 ? (float)net::Net().MyId() : 0.0f;  // two going at once stand apart (the PC's)
-    MoveTo(st.pos.x + 1.0f, st.pos.y + side, st.pos.z - 1.0f, st.area);  // a step aside, feet on its ground
+    ComeOver(&it->second, st.pos.x + 1.0f, st.pos.y + side, st.pos.z - 1.0f, st.area);  // a step aside, feet on its ground
     MovedBy(&it->second, st.pos.x + 1.0f, st.pos.y + side, st.area, was);
     LOGI("Went over to player %d", id);
     return true;
@@ -2849,8 +3047,8 @@ void BroughtBy(uint8_t from, float x, float y, float z, int8_t area) {
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
     if (!me) return;
     CVector was = PedPos(me);
-    MoveTo(x, y, z, area);
     auto it = g_copies.find(from);
+    ComeOver(it != g_copies.end() ? &it->second : nullptr, x, y, z, area);
     MovedBy(it != g_copies.end() ? &it->second : nullptr, x, y, area, was);
 }
 
@@ -2864,7 +3062,7 @@ bool Bring(uint8_t id) {
     w.F32(p.x + 1.0f);
     w.F32(p.y + side);
     w.F32(p.z - 1.0f);
-    w.I8(Field<int8_t>(me, kArea));
+    w.I8(game::PlayerArea(me));
     net::Net().Send(proto::CH_RELIABLE, w);
     LOGI("Brought player %d over", id);
     return true;

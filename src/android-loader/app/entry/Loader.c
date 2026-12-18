@@ -15,6 +15,7 @@
 #define _GNU_SOURCE  // pipe2
 #include <android/log.h>
 #include <android/looper.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
@@ -28,6 +29,11 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "common/config/version/Version.h"
+#include "shared/lib/mod-source/ModSource.h"
+#include "shared/lib/player-files/PlayerFiles.h"
+#include "shared/lib/port-files/PortFiles.h"
 
 #define TAG "SA-COOP"
 
@@ -185,10 +191,18 @@ static void EnsureFilesDir(JNIEnv* env) {
     if (thread) (*env)->DeleteLocalRef(env, thread);
 }
 
+// Which file a copy in mods/ came from: its size, its time and when it was made here. The time alone says nothing of an
+// APK's library (every entry the patcher writes has one date, and the system gives it to the file): a build of the same
+// size as the last one was taken for it, and the old mod stayed (12.12)
+static void MarkOf(char mark[64], const struct stat* st) {
+    snprintf(mark, 64, "%lld %lld %lld", (long long)st->st_size, (long long)st->st_mtime, (long long)st->st_ctime);
+}
+
 // The patcher can put the mod into the APK (lib/arm64-v8a/libcoop.so): it goes to AML's folder of mods once that APK is
 // installed, so the player installs one file. One the player put into mods/ later stays until another APK comes: a mark
-// next to it keeps the size and time of the APK's copy it came from. Android/data/<package> is made by the system for the
+// next to it names the APK's copy it came from (MarkOf). Android/data/<package> is made by the system for the
 // app (getExternalFilesDir): on the first start it is not there yet, and a folder the app makes itself is refused.
+// The launcher's download takes the place of the APK's copy when it is not older (ModSource.h).
 static void PlaceBundledMod(void) {
     Dl_info self;
     if (!dladdr((void*)PlaceBundledMod, &self) || !self.dli_fname) return;
@@ -199,6 +213,14 @@ static void PlaceBundledMod(void) {
     snprintf(slash + 1, sizeof from - (size_t)(slash + 1 - from), "libcoop.so");
     struct stat st;
     if (stat(from, &st) != 0) return;  // an APK without the mod: it comes in mods/ by hand
+    char folder[400], newer[512], version[32];
+    snprintf(folder, sizeof folder, "/data/user/%u/%s/files/packs/mod", (unsigned)getuid() / 100000u, g_package);
+    if (ModFromUpdate(folder, COOP_VERSION_STR, newer, sizeof newer, version) && stat(newer, &st) == 0) {
+        snprintf(from, sizeof from, "%s", newer);
+        Log("the mod %s of the launcher's update is taken (the APK has %s)", version, COOP_VERSION_STR);
+    } else if (stat(from, &st) != 0) {
+        return;
+    }
     JNIEnv* env = NULL;
     if (g_vm && (*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) == JNI_OK && env) EnsureFilesDir(env);
     char mods[512], to[600], markPath[600], mark[64], was[64] = {0};
@@ -206,7 +228,7 @@ static void PlaceBundledMod(void) {
     mkdir(mods, 0770);  // the folder is setgid ext_data_rw: no chmod
     snprintf(to, sizeof to, "%s/libcoop.so", mods);
     snprintf(markPath, sizeof markPath, "%s/.libcoop-from-apk", mods);
-    snprintf(mark, sizeof mark, "%lld %lld", (long long)st.st_size, (long long)st.st_mtime);
+    MarkOf(mark, &st);
     FILE* f = fopen(markPath, "r");
     if (f) {
         if (!fgets(was, sizeof was, f)) was[0] = 0;
@@ -215,7 +237,7 @@ static void PlaceBundledMod(void) {
     struct stat there;
     if (strcmp(was, mark) == 0 && stat(to, &there) == 0) return;  // placed from this APK already
     if (!CopyFile(from, to)) {
-        Log("could not put the mod from the APK into %s", mods);
+        Log("could not put %s into %s", from, mods);
         return;
     }
     f = fopen(markPath, "w");
@@ -223,11 +245,11 @@ static void PlaceBundledMod(void) {
         fputs(mark, f);
         fclose(f);
     }
-    Log("the mod from the APK put into %s", mods);
+    Log("%s put into %s", from, mods);
 }
 
-// [skygfx] enabled of SA:COOP's coop.ini: on unless the section says 0
-static int SkyGfxWanted(void) {
+// a switch of SA:COOP's coop.ini (`section` with its brackets): on unless the section says 0
+static int SwitchedOn(const char* section, const char* key) {
     char path[600], line[256];
     snprintf(path, sizeof path, "/storage/emulated/%u/Android/data/%s/files/coop/coop.ini", (unsigned)getuid() / 100000u,
              g_package);
@@ -238,8 +260,8 @@ static int SkyGfxWanted(void) {
         char* p = line;
         while (*p == ' ' || *p == '	') ++p;
         if (*p == '[') {
-            inSection = strncmp(p, "[skygfx]", 8) == 0;
-        } else if (inSection && strncmp(p, "enabled", 7) == 0) {
+            inSection = strncmp(p, section, strlen(section)) == 0;
+        } else if (inSection && strncmp(p, key, strlen(key)) == 0) {
             char* eq = strchr(p, '=');
             if (eq) {
                 ++eq;
@@ -274,7 +296,7 @@ static void PlaceSkyGfx(void) {
     snprintf(starting, sizeof starting, "%s/.skygfx-starting", mods);
     struct stat there;
     int fromApk = stat(ours, &there) == 0, crashed = stat(starting, &there) == 0;
-    if (!SkyGfxWanted() || crashed) {
+    if (!SwitchedOn("[skygfx]", "enabled") || crashed) {
         if (fromApk) unlink(to), unlink(ours);
         Log(crashed ? "SkyGFX left out: the last start with it did not reach the game" : "SkyGFX turned off");
         return;
@@ -288,6 +310,84 @@ static void PlaceSkyGfx(void) {
     f = fopen(starting, "w");
     if (f) fclose(f);
     Log("SkyGFX from the APK put into %s", mods);
+}
+
+// ---- other authors' AML mods fitted to this game ----
+
+// The patcher's --ports puts them next to this library (third_party/mods; tools/android_patch.py has the same list). A
+// player's own copy made for 2.10 (a 64-bit library named after the mod that carries its GUID) works in part at best:
+// AML keeps the first of two mods with one GUID, so that copy becomes *.2.10.bak and ours goes in its place. A player
+// without the mod gets nothing, and one who takes ours out keeps it out. Another APK updates the copy we put in (MarkOf).
+typedef struct {
+    const char *file, *word, *guid;
+} Port;
+static const Port kPorts[] = {
+    {"libSAUtils64.so", "sautils", "net.rusjj.gtasa.utils"},
+    {"libGPS64.so", "gps", "net.dk22pac.rusjj.gps"},
+    {"libMoreSettings64.so", "moresettings", "net.rusjj.gtasa.moresettings"},
+};
+
+static void PlacePort(const char* apkDir, const char* mods, const Port* port) {
+    char from[600], to[600], markPath[600], mark[64], was[64] = {0};
+    snprintf(from, sizeof from, "%s/%s", apkDir, port->file);
+    struct stat st;
+    if (stat(from, &st) != 0) return;  // an APK without the ports
+    snprintf(to, sizeof to, "%s/%s", mods, port->file);
+    snprintf(markPath, sizeof markPath, "%s/.%s-from-apk", mods, port->file);
+    MarkOf(mark, &st);
+    FILE* f = fopen(markPath, "r");
+    if (f) {
+        if (!fgets(was, sizeof was, f)) was[0] = 0;
+        fclose(f);
+    }
+    long long wasSize = -1;
+    if (sscanf(was, "%lld", &wasSize) != 1) wasSize = -1;
+    struct stat there;
+    int placed = stat(to, &there) == 0, ours = placed && wasSize == (long long)there.st_size;
+    if (was[0] && !placed) unlink(markPath);  // the player took ours out
+    int theirs = 0;
+    DIR* dir = opendir(mods);
+    if (dir) {
+        struct dirent* e;
+        while ((e = readdir(dir))) {
+            const char* name = e->d_name;
+            size_t len = strlen(name);
+            if (len < 4 || strcmp(name + len - 3, ".so") != 0 || !PortNameHas(name, port->word)) continue;
+            if (ours && strcmp(name, port->file) == 0) continue;
+            char path[600], bak[620];
+            snprintf(path, sizeof path, "%s/%s", mods, name);
+            if (!PortIsElf64(path) || !PortFileCarries(path, port->guid)) continue;
+            snprintf(bak, sizeof bak, "%s/%.*s.2.10.bak", mods, (int)(len - 3), name);
+            if (rename(path, bak) == 0) {
+                theirs = 1;
+                Log("%s: the player's copy made for 2.10 is now %.*s.2.10.bak", name, (int)(len - 3), name);
+            }
+        }
+        closedir(dir);
+    }
+    if (!theirs && !(ours && strcmp(was, mark) != 0)) return;  // nothing of theirs, or ours is this APK's
+    if (!CopyFile(from, to)) {
+        Log("could not put %s from the APK into %s", port->file, mods);
+        return;
+    }
+    f = fopen(markPath, "w");
+    if (f) {
+        fputs(mark, f);
+        fclose(f);
+    }
+    Log("%s from the APK put into %s", port->file, mods);
+}
+
+static void PlacePorts(void) {
+    Dl_info self;
+    if (!dladdr((void*)PlacePorts, &self) || !self.dli_fname) return;
+    char apkDir[512], mods[512];
+    snprintf(apkDir, sizeof apkDir, "%s", self.dli_fname);
+    char* slash = strrchr(apkDir, '/');
+    if (!slash) return;
+    *slash = 0;
+    snprintf(mods, sizeof mods, "/storage/emulated/%u/Android/data/%s/mods", (unsigned)getuid() / 100000u, g_package);
+    for (size_t i = 0; i < sizeof kPorts / sizeof kPorts[0]; ++i) PlacePort(apkDir, mods, &kPorts[i]);
 }
 
 // ---- starting AML ----
@@ -312,6 +412,7 @@ static void StartAml(void) {
     }
     PlaceBundledMod();
     PlaceSkyGfx();
+    PlacePorts();
     void* aml = dlopen("libAML.so", RTLD_NOW);
     if (!aml) {
         Log("could not load AML: %s", dlerror());
@@ -336,6 +437,130 @@ static int OnWake(int fd, int events, void* data) {
     return 0;  // once: the looper drops the descriptor
 }
 
+// ---- the game's files from elsewhere than the APK ----
+
+// The player's own files (shared/lib/player-files) come before the APK's: the mods the launcher added and switched on
+// (files/graphics/<name>), then what lies in Android/data/<package>/files itself (audio, texdb, models...). The game opens
+// every file in NvFOpen: the APK by NvAPKOpen, then the packs by NvAPKOpenFromPack, both through the PLT. For a file of
+// theirs the first is told there is none, the second gives it. [files] replace = 0 of coop.ini turns the folder itself
+// off. The launcher has all these switches, so a game that does not start with such files can be got back; a mod the game
+// falls with at its first start goes off by itself (PlayerModStart).
+enum { MODS = 16 };
+static PlayerFiles g_own[MODS + 1];
+static int g_owns;
+static void* (*g_openFromApk)(const char*);  // an AAsset*
+
+static const unsigned char* VideoCaps(void) {
+    static const unsigned char* caps;
+    if (!caps) {
+        uint32_t i = SymbolIndex(&g_game, "RQCaps");
+        if (i) caps = (const unsigned char*)(g_game.bias + g_game.symtab[i].st_value);
+    }
+    return caps;
+}
+
+static char g_files[300];     // ".../Android/data/<package>/files/"
+static size_t g_filesLength;
+
+// "graphics/PC Assets/", "" for the folder itself
+static const char* OwnName(int i) { return g_own[i].root + g_filesLength; }
+
+static void* OpenFromApkHook(const char* name) {
+    const char* path;
+    if (PlayerFilesAnswer(g_own, g_owns, name, VideoCaps(), &path) != FILE_GAMES) return NULL;
+    // a set of textures left alone though its list is the player's (the game asks the list once, when it loads the set)
+    char key[256], set[64];
+    if (PlayerFileKey(name, key, sizeof key) && sscanf(key, "texdb/%63[^/]/%*[^.].txt", set) == 1 && strstr(key, ".txt"))
+        for (int i = 0; i < g_owns; ++i)
+            if (PlayerFileFind(&g_own[i], key))
+                Log("%s%s is not taken: its set has no .%s.dat or .%s.tmb, which this phone's video chip needs", OwnName(i), key,
+                    PlayerTexFormat(set, VideoCaps()), PlayerTexFormat(set, VideoCaps()));
+    return g_openFromApk(name);
+}
+
+// for the mod (features/skins: a dub in place of the game's speech is heard, not a skin's voice)
+__attribute__((visibility("default"))) int SacoopPlayerHas(const char* name) {
+    const char* path;
+    return PlayerFilesAnswer(g_own, g_owns, name, VideoCaps(), &path) == FILE_PLAYERS;
+}
+
+// for the mod (features/skygfx), once the game has got to its menu or world: the graphics mods of this start are none it
+// falls with. And what kind of textures this phone takes, for the launcher to tell of a mod without them
+// (GraphicsMods.java): RQCaps is filled by now.
+__attribute__((visibility("default"))) void SacoopPlayerRan(void) {
+    for (int i = 0; i < g_owns; ++i)
+        if (*OwnName(i) && g_own[i].count) PlayerModTell(g_own[i].root, MOD_RAN);
+    char path[340];
+    snprintf(path, sizeof path, "%scoop/chip.txt", g_files);
+    FILE* f = VideoCaps() ? fopen(path, "w") : NULL;
+    if (!f) return;
+    fputs(PlayerTexFormat("gta3", VideoCaps()), f);
+    fclose(f);
+}
+
+static void FindPlayerFiles(void) {
+    g_filesLength = (size_t)snprintf(g_files, sizeof g_files, "/storage/emulated/%u/Android/data/%s/files/",
+                                     (unsigned)getuid() / 100000u, g_package);
+    if (g_filesLength >= sizeof g_files) return;
+    int n = PlayerModsScan(g_own, MODS, g_files);
+    if (SwitchedOn("[files]", "replace")) PlayerFilesScan(&g_own[n++], g_files);
+    else Log("the player's own game files are turned off ([files] replace)");
+    size_t all = 0;
+    for (int i = 0; i < n; ++i) all += g_own[i].count;
+    if (all && !HookPlt(&g_game, "_Z9NvAPKOpenPKc", (void*)OpenFromApkHook, (void**)&g_openFromApk)) {
+        Log("NvAPKOpen not found: the player's own game files are not read");
+        return;
+    }
+    for (int i = 0; i < n; ++i) {
+        const PlayerFiles* f = &g_own[i];
+        const char* name = *OwnName(i) ? OwnName(i) : "the player's folder";
+        if (f->fell) {
+            Log("%s is left out: the last start with it did not reach the game", name);
+            continue;
+        }
+        if (f->scripts) Log("%s: data/script is not taken, SA:COOP needs the game's own (%d files)", name, f->scripts);
+        if (f->unreadable) Log("%s: %d files are empty, of 2 GB and more or cannot be read, not taken", name, f->unreadable);
+        if (!f->count) {
+            if (*OwnName(i)) Log("%s: no files of the game in it", name);
+            continue;
+        }
+        if (*OwnName(i) && PlayerModStart(f->root) == MOD_NEW) PlayerModTell(f->root, MOD_STARTS);
+        Log("%s: %zu files go in place of the game's:", name, f->count);
+        enum { SHOWN = 80 };
+        for (size_t k = 0; k < f->count && k < SHOWN; ++k) Log("  %s", f->list[k].key);
+        if (f->count > SHOWN) Log("  and %zu more", f->count - SHOWN);
+    }
+    g_owns = n;  // last: the hook reads the lists from here on
+}
+
+// The game's data outside the APK (a small APK whose launcher downloads it, src/android-launcher GameData, 12.12): the
+// game asks for a file the APK itself (NvAPKOpen), then the packs of Play Asset Delivery (NvAPKOpenFromPack, NvFOpen's
+// second look). Our folder is asked first there: files/packs/game/assets/<name> in the app's own storage. Here and not
+// in the mod: AML starts on the UI thread while the game's thread may open its files already.
+static char g_packAssets[256];
+static FILE* (*g_openFromPack)(const char*);
+
+static FILE* OpenFromPackHook(const char* name) {
+    const char* own;
+    int whose = PlayerFilesAnswer(g_own, g_owns, name, VideoCaps(), &own);
+    if (whose != FILE_GAMES) {
+        FILE* f = whose == FILE_PLAYERS ? fopen(own, "rb") : NULL;
+        if (whose == FILE_PLAYERS && !f) Log("could not open %s", own);
+        return f;
+    }
+    char path[640];
+    // the files lie there in lower case (tools/android_patch.py --slim): the app's storage tells case apart, the game
+    // asks names as they come (the APK's are matched without case)
+    size_t base = strlen(g_packAssets), n = name ? strlen(name) : 0;
+    if (n && *name != '/' && !strstr(name, "..") && base + n < sizeof path) {
+        memcpy(path, g_packAssets, base);
+        for (size_t i = 0; i <= n; ++i) path[base + i] = (char)(name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]);
+        FILE* f = fopen(path, "rb");
+        if (f) return f;
+    }
+    return g_openFromPack ? g_openFromPack(name) : NULL;
+}
+
 static void MiscInitializeHook(JNIEnv* env) {
     g_miscInitialize(env);
     char c = 1;
@@ -354,6 +579,8 @@ __attribute__((constructor)) static void LoaderStart(void) {
              (unsigned)getuid() / 100000u, package);
     unlink(g_logPath);
 
+    snprintf(g_packAssets, sizeof g_packAssets, "/data/user/%u/%s/files/packs/game/assets/", (unsigned)getuid() / 100000u,
+             package);
     dl_iterate_phdr(OnLibrary, &g_game);
     if (!g_game.found) {
         Log("libGame.so not found: AML not started");
@@ -364,6 +591,10 @@ __attribute__((constructor)) static void LoaderStart(void) {
         Log("the game's start functions not found: AML not started");
         return;
     }
+    if (!HookPlt(&g_game, "_Z17NvAPKOpenFromPackPKc", (void*)OpenFromPackHook, (void**)&g_openFromPack))
+        Log("NvAPKOpenFromPack not found: data outside the APK is not read");
+    else
+        FindPlayerFiles();
     // System.loadLibrary("Game") runs on the UI thread (onCreate): its looper starts AML later
     g_uiLooper = ALooper_forThread();
     if (g_uiLooper && pipe2(g_wake, O_CLOEXEC) == 0 &&

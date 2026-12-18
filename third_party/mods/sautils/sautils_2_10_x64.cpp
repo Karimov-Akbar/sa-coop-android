@@ -1,0 +1,1536 @@
+#include <mod/amlmod.h>
+#include <mod/logger.h>
+#include <dlfcn.h>
+#include <sautils.h>
+#include <stdint.h>
+#include <vector>
+#include <cstring> // memcpy, memcmp
+
+// SA:COOP: ported to GTA:SA 2.11.311 (libGame.so). The game's places are 2.11.311's, found by REA and listed in
+// E:/GTA COOP Docs/aml-mods-port.md; every patched instruction is checked before it is written (Sacoop211Fits).
+#include "GTASA_STRUCTS_210.h"
+
+MYMODDECL();
+extern uintptr_t pGameLib;
+extern void* pGameHandle;
+
+// ScriptingRelated
+
+void InitializeSAScripting();
+
+int None(...){return 0;}
+
+/* Callbacks */
+std::vector<SimpleFn>                  gCreateWidgetFns;
+std::vector<OnPlayerProcessFn>         gPlayerUpdateFns;
+std::vector<OnPlayerProcessFn>         gPlayerUpdatePostFns;
+std::vector<SimpleFn>                  gInitRWFns;
+std::vector<LookingForTextureFn>       gTextureLookupFns;
+std::vector<SimpleDataFn>              gRenderOfTypeFns[RENDEROFTYPE_MAX];
+
+/* Saves */
+std::vector<AdditionalSetting*>        gMoreSettings;
+std::vector<AdditionalTexDB*>          gMoreTexDBs;
+std::vector<const char*>               gMoreIMGs;
+std::vector<AdditionalSettingsButton*> gMoreSettingButtons[TABBUTTONLOC_MAX];
+int             nNextSettingNum = MODS_SETTINGS_STARTING_FROM - 1;
+int             nCurrentSliderId = 0;
+eTypeOfSettings nCurrentItemTab = SetType_Mods;
+bool            g_bIsGameStartedAlready = false;
+
+/* Patched vars */
+MobileSettings::Setting                pNewSettings[MAX_SETTINGS] {0}; // A new char MobileSettings::settings[37*8*4]
+CWidget*                               pNewWidgets[MAX_WIDGETS] {NULL};
+// SA:COOP: one more, always empty: CStreaming::Init2 of 2.11.311 reads the next file's name before it checks the count
+CStreamingFile                         pNewStreamingFiles[MAX_IMG_ARCHIVES + 3] {0}; // A new char CStreaming::ms_files[48 * 8]; // 0 and 1 are used for player and something
+
+/* Vars */
+CPool<CPed, CCopPed> **ms_pPedPool;
+CPool<CVehicle, CPlane> **ms_pVehiclePool;
+CPool<CObject, CCutsceneObject> **ms_pObjectPool;
+
+/* Funcs */
+typedef void* (*SettingsAddItemFn)(SelectScreen* a1, SelectScreen::MenuSelection* a2);
+RwTexture*    (*GetTextureFromDB)(const char*);
+uintptr_t     (*ProcessMenuPending)(MobileMenu* mobilemenu);
+void          (*InitializeMenuPtr)(SelectScreen* mobileMenuPtr, const char* topname, bool isCreatedNowMaybeIdk);
+uintptr_t     (*LoadTextureDB)(const char* dbFile, bool fullLoad, int txdbFormat);
+uintptr_t     (*GetTexDB)(const char* dbName);
+void          (*RegisterTexDB)(uintptr_t dbPtr);
+void          (*UnregisterTexDB)(uintptr_t dbPtr);
+int           (*CdStreamOpen)(const char* filename, bool);
+int           (*AddImageToList)(const char* imgName, bool isPlayerImg);
+void          (*WidgetButton_Constructor)(CWidgetButton*, char const*, WidgetPosition const&, unsigned int, unsigned int, HIDMapping);
+void          (*SetSpriteTexture)(CSprite2d*, const char*);
+RwTexture*    (*CopyRWTexture)(RwTexture*);
+RwTexture*    (*RwTextureCreate)(RwRaster*);
+void          (*RwTextureDestroy)(RwTexture*);
+bool          (*Widget_IsTouched)(CWidget*);
+bool          (*Widget_IsDoubleTapped)(CWidget*);
+bool          (*Widget_IsReleased)(CWidget*);
+bool          (*Widget_IsSwipedLeft)(CWidget*);
+bool          (*Widget_IsSwipedRight)(CWidget*);
+bool          (*Widget_IsSwipedUp)(CWidget*);
+bool          (*Widget_IsSwipedDown)(CWidget*);
+bool          (*Touch_IsWidgetTouched)(int widgetId, void* useless, int frames);
+bool          (*Touch_IsWidgetDoubleTapped)(int widgetId, bool doTapEffect, int frames);
+bool          (*Touch_IsWidgetReleased)(int widgetId, void* useless, int frames);
+bool          (*Touch_IsWidgetSwipedLeft)(int widgetId, int frames);
+bool          (*Touch_IsWidgetSwipedRight)(int widgetId, int frames);
+bool          (*Touch_IsWidgetSwipedUp)(int widgetId, int frames);
+bool          (*Touch_IsWidgetSwipedDown)(int widgetId, int frames);
+RwImage*      (*RtPNGImageRead)(const char* filename);
+RwImage*      (*RtBMPImageRead)(const char* filename);
+void          (*RwImageFindRasterFormat)(RwImage*, int, int*, int*, int*, int*);
+RwRaster*     (*RwRasterCreate)(int, int, int, int);
+void          (*RwRasterSetFromImage)(RwRaster*, RwImage*);
+void          (*RwImageDestroy)(RwImage*);RwStream* (*RwStreamOpen)(int, int, const char*);
+bool          (*RwStreamFindChunk)(RwStream*, int, int, int);
+RpClump*      (*RpClumpStreamRead)(RwStream*);
+void          (*RwStreamClose)(RwStream*, int);
+RpAtomic*     (*GetFirstAtomic)(RpClump*);
+void          (*SetFilterModeOnAtomicsTextures)(RpAtomic*, int);
+void          (*RpGeometryLock)(RpGeometry*, int);
+void          (*RpGeometryUnlock)(RpGeometry*);
+void          (*RpGeometryForAllMaterials)(RpGeometry*, RpMaterial* (*)(RpMaterial*, RwRGBA&), RwRGBA&);
+void          (*RpMaterialSetTexture)(RpMaterial*, RwTexture*);
+RpAtomic*     (*RpAtomicClone)(RpAtomic*);
+void          (*RpClumpDestroy)(RpClump*);
+RwFrame*      (*RwFrameCreate)();
+void          (*RpAtomicSetFrame)(RpAtomic*, RwFrame*);
+void          (*RenderAtomicWithAlpha)(RpAtomic*, int alphaVal);
+RpGeometry*   (*RpGeometryCreate)(int, int, unsigned int);
+RpMaterial*   (*RpGeometryTriangleGetMaterial)(RpGeometry*, RpTriangle*);
+void          (*RpGeometryTriangleSetMaterial)(RpGeometry*, RpTriangle*, RpMaterial*);
+void          (*RpAtomicSetGeometry)(RpAtomic*, RpGeometry*, unsigned int);
+CPed*         (*GetPedFromRef)(int);
+CVehicle*     (*GetVehicleFromRef)(int);
+CObject*      (*GetObjectFromRef)(int);
+RpAtomicCallBackRender AtomicDefaultRenderCallBack;
+FSButtonCallback OnMainMenuExit;
+
+/* GTASA Pointers */
+SettingsAddItemFn AddSettingsItemFn;
+MobileMenu *gMobileMenu;
+CPlayerInfo *WorldPlayers;
+unsigned short* gxtErrorString;
+void (*OnRestoreDefaultsFn)(SelectScreen*, int);
+void (*OnRestoreDefaultsAudioFn)(SelectScreen*, int);
+unsigned int* m_snTimeInMilliseconds;
+float* game_FPS;
+CWidget** orgWidgetsPtr;
+uintptr_t _ZTVN12SelectScreen15ActionSelectionE, _ZTVN12SelectScreen16SettingSelectionE, _ZTV13DisplayScreen;
+
+/* SAUtils */
+static void AddRestoreDefaultsItem(SelectScreen* screen, bool isAudio = false)
+{
+    SelectScreen::ActionSelection* mob_rtd = new SelectScreen::ActionSelection;
+    mob_rtd->vtable = _ZTVN12SelectScreen15ActionSelectionE;
+    mob_rtd->tag = "MOB_RTD";
+    mob_rtd->OnSelect = isAudio ? OnRestoreDefaultsAudioFn : OnRestoreDefaultsFn;
+    mob_rtd->data = 0;
+    AddSettingsItemFn(screen, mob_rtd);
+}
+static void AddSettingsToScreen(SelectScreen* screen)
+{
+    int size = gMoreSettings.size();
+    for(int i = 0; i < size; ++i)
+    {
+        AdditionalSetting* setting = gMoreSettings[i];
+        if(setting->eType == nCurrentItemTab)
+        {
+            if(setting->byteItemType == ItemType_Button)
+            {
+                SelectScreen::ActionSelection* mob_rtd = new SelectScreen::ActionSelection;
+                mob_rtd->vtable = _ZTVN12SelectScreen15ActionSelectionE;
+                mob_rtd->tag = setting->szName;
+                mob_rtd->OnSelect = setting->fnOnButtonPressed == NULL ? (void(*)(SelectScreen*,int))None : (void(*)(SelectScreen*,int))setting->fnOnButtonPressed;
+                mob_rtd->data = 0;
+                AddSettingsItemFn(screen, mob_rtd);
+            }
+            else
+            {
+                SelectScreen::SettingSelection* menuItem = new SelectScreen::SettingSelection;
+                menuItem->vtable = _ZTVN12SelectScreen16SettingSelectionE;
+                menuItem->tag = setting->szName;
+                menuItem->forSetting = (MobileSetting)setting->nSettingId;
+                menuItem->curMoveReq = 0.0f;
+                menuItem->sliderX1 = 0.0f;
+                menuItem->sliderX2 = 0.0f;
+                AddSettingsItemFn(screen, menuItem);
+            }
+        }
+    }
+}
+
+DECL_HOOKv(CreateAllWidgets)
+{
+    CreateAllWidgets();
+    memcpy(orgWidgetsPtr, pNewWidgets, sizeof(void*) * 150); // Hack to support old dumb CLEO's that cannot work the better way...
+    int size = gCreateWidgetFns.size();
+    for(int i = 0; i < size; ++i)
+    {
+        gCreateWidgetFns[i]();
+    }
+}
+
+DECL_HOOK(unsigned short*, AsciiToGxtChar, const char* txt, unsigned short* ret)
+{
+    if(nCurrentSliderId != 0)
+    {
+        int size = gMoreSettings.size();
+        for(int i = 0; i < size; ++i)
+        {
+            AdditionalSetting* setting = gMoreSettings[i];
+            if(setting->nSettingId == nCurrentSliderId)
+            {
+                if(setting->fnOnValueDraw != NULL)
+                {
+                    int val = pNewSettings[nCurrentSliderId].value;
+                    nCurrentSliderId = 0;
+                    return AsciiToGxtChar(setting->fnOnValueDraw(val, setting->pOwnData), ret);
+                }
+                nCurrentSliderId = 0;
+                break;
+            }
+        }
+    }
+    return AsciiToGxtChar(txt, ret);
+}
+
+void SettingsScreenClosed()
+{
+    int size = gMoreSettings.size();
+    for(int i = 0; i < size; ++i)
+    {
+        AdditionalSetting* setting = gMoreSettings[i];
+        if(setting->byteItemType != ItemType_Button && setting->eType == nCurrentItemTab)
+        {
+            int nNewVal = sautils->ValueOfSettingsItem(setting->nSettingId);
+            if(nNewVal != setting->nSavedVal)
+            {
+                if(setting->fnOnValueChange != NULL)
+                {
+                    setting->fnOnValueChange(setting->nSavedVal, nNewVal, setting->pOwnData);
+                }
+                setting->nSavedVal = nNewVal;
+            }
+        }
+    }
+}
+
+DECL_HOOK(void, SelectScreenOnDestroy, void* self)
+{
+    SettingsScreenClosed();
+    SelectScreenOnDestroy(self);
+}
+// SA:COOP: the game's SettingSelection::Render(SelectScreen*, CVector2D, CVector2D, float): the screen in x1 is passed on
+DECL_HOOK(void, SettingSelectionRender, SelectScreen::SettingSelection* self, SelectScreen* screen, CVector2D a1, CVector2D a2, float a3)
+{
+    int sliderId = (int)self->forSetting;
+    if(sliderId >= MODS_SETTINGS_STARTING_FROM && pNewSettings[sliderId].type == MST_Range) nCurrentSliderId = sliderId;
+    SettingSelectionRender(self, screen, a1, a2, a3);
+    nCurrentSliderId = 0;
+}
+DECL_HOOK(unsigned short*, GxtTextGet, void* self, const char* txt)
+{
+    static unsigned short gxtTxt[0x7F];
+    unsigned short* ret = GxtTextGet(self, txt);
+    if(ret == gxtErrorString)
+    {
+        AsciiToGxtChar(txt, gxtTxt);
+        return gxtTxt;
+    }
+    return ret;
+}
+
+char szSautilsVer[32];
+int nCurScrItemsOffset = 0;
+FlowScreen* curScr = NULL;
+eSettingsTabButtonLoc curLoc;
+MobileMenu* OnModSettingsOpened()
+{
+    nCurrentItemTab = SetType_Mods;
+    snprintf(szSautilsVer, sizeof(szSautilsVer), "SAUtils v%s (64-bit)", modinfo->VersionString());
+    CharSelectScreen* menuScreenPointer = New<CharSelectScreen>();
+    InitializeMenuPtr(menuScreenPointer, "Mods Settings", true);
+    menuScreenPointer->vtable() = _ZTV13DisplayScreen; // Vtable
+
+    SelectScreen::ActionSelection* sautilsVer = new SelectScreen::ActionSelection;
+    sautilsVer->vtable = _ZTVN12SelectScreen15ActionSelectionE;
+    sautilsVer->tag = szSautilsVer;
+    sautilsVer->OnSelect = (void(*)(SelectScreen*,int))None;
+    sautilsVer->data = 0;
+    AddSettingsItemFn(menuScreenPointer, sautilsVer); // SAUtils version
+
+    AddSettingsToScreen(menuScreenPointer); // Custom items
+
+    menuScreenPointer->renderLastAtBottom = false;
+    
+    if(gMobileMenu->m_nScreensCount > 0)
+    {
+        menuScreenPointer->SetPreviousScreen(gMobileMenu->m_pScreens[gMobileMenu->m_nScreensCount - 1]);
+    }
+    if(gMobileMenu->m_pTopScreen != NULL) ProcessMenuPending(gMobileMenu);
+    gMobileMenu->m_pTopScreen = menuScreenPointer;
+    return gMobileMenu;
+}
+
+MobileMenu* OnTabButtonClicked()
+{
+    nCurrentItemTab = (eTypeOfSettings)(curScr->m_nChosenButton - nCurScrItemsOffset);
+    
+    gMoreSettingButtons[curLoc][nCurrentItemTab]->fnButtonPressed(gMoreSettingButtons[curLoc][nCurrentItemTab]->pMenuData);
+    
+    return NULL;
+}
+
+MobileMenu* OnCustomModSettingsOpened()
+{
+    nCurrentItemTab = (eTypeOfSettings)(curScr->m_nChosenButton);
+    CharSelectScreen* menuScreenPointer = New<CharSelectScreen>();
+    InitializeMenuPtr(menuScreenPointer, gMoreSettingButtons[STB_Settings][nCurrentItemTab - SETTINGS_COUNT]->szName, true);
+    menuScreenPointer->vtable() = _ZTV13DisplayScreen; // Vtable
+
+    AddSettingsToScreen(menuScreenPointer); // Custom items
+
+    menuScreenPointer->renderLastAtBottom = false;
+    if(gMobileMenu->m_nScreensCount)
+    {
+        menuScreenPointer->SetPreviousScreen(gMobileMenu->m_pScreens[gMobileMenu->m_nScreensCount - 1]);
+    }
+    if(gMobileMenu->m_pTopScreen != NULL) ProcessMenuPending(gMobileMenu);
+    gMobileMenu->m_pTopScreen = menuScreenPointer;
+    return gMobileMenu;
+}
+void AddSettingsButton(FlowScreen* self, const char* name, const char* textureName, FSButtonCallback callback)
+{
+    RwTexture* tex = (RwTexture*)sautils->LoadRwTextureFromPNG(textureName);
+    if(!tex) tex = GetTextureFromDB(textureName);
+    if(!tex) tex = GetTextureFromDB("menu_mainsettings");
+    ++tex->refCount;
+
+    FlowScreenButton* btn = self->items.AllocNew();
+    btn->m_pTexture = tex;
+    btn->m_szName = name;
+    btn->m_pOnPressed = callback;
+}
+DECL_HOOK(SettingsScreen*, SettingsScreen_Construct, SettingsScreen* self)
+{
+    curScr = self;
+    SettingsScreen_Construct(self);
+
+    // New "Mods" tab should be there!
+    AddSettingsButton(self, "Mods settings", "AML/images/amllogo.png", OnModSettingsOpened);
+    // New "Mods" tab should be there!
+
+    // Custom tabs!
+    int size = gMoreSettingButtons[STB_Settings].size();
+    AdditionalSettingsButton* pBtn;
+    for(int i = 0; i < size; ++i)
+    {
+        pBtn = gMoreSettingButtons[STB_Settings][i];
+        if(pBtn->nBtnLoc == STB_Settings || pBtn->bUsesMenu)
+            AddSettingsButton(self, pBtn->szName, pBtn->szTextureName, pBtn->bUsesMenu ? OnCustomModSettingsOpened : OnTabButtonClicked);
+    }
+    // Custom tabs!
+
+    return self;
+}
+
+// SA:COOP: Initialise3D(void*) returns what AppEventHandler checks (cmp w0, #0): it is passed back
+DECL_HOOK(int, InitialiseRenderWare, void* param)
+{
+    int ok = InitialiseRenderWare(param);
+
+    int size = gInitRWFns.size();
+    for(int i = 0; i < size; ++i)
+    {
+        gInitRWFns[i]();
+    }
+
+    auto vStart = gMoreTexDBs.begin();
+    auto vEnd = gMoreTexDBs.end();
+    AdditionalTexDB* tdb;
+    while(vStart != vEnd)
+    {
+        tdb = *vStart;
+        tdb->nDBPointer = LoadTextureDB(tdb->szName, false, tdb->cacheType);
+        if(tdb->nDBPointer != 0 && tdb->bRegister) RegisterTexDB(tdb->nDBPointer);
+        ++vStart;
+    }
+    return ok;
+}
+
+// SA:COOP: CGame::Init2(const char*): the file name is passed on, the result too
+DECL_HOOK(int, InitialiseGame_SecondPass, const char* datFile)
+{
+    int ok = InitialiseGame_SecondPass(datFile);
+
+    auto vStart = gMoreIMGs.begin();
+    auto vEnd = gMoreIMGs.end();
+    while(vStart != vEnd)
+    {
+        AddImageToList(*vStart, false);
+        ++vStart;
+    }
+    g_bIsGameStartedAlready = true;
+    return ok;
+}
+
+DECL_HOOKv(PlayerProcess, CPlayerInfo* self, uint32_t playerIndex)
+{
+    if(playerIndex == 0)
+    {
+        int size = gPlayerUpdateFns.size();
+        for(int i = 0; i < size; ++i) gPlayerUpdateFns[i]((uintptr_t)self);
+
+        PlayerProcess(self, playerIndex);
+
+        size = gPlayerUpdatePostFns.size();
+        for(int i = 0; i < size; ++i) gPlayerUpdatePostFns[i]((uintptr_t)self);
+    }
+    else
+    {
+        PlayerProcess(self, playerIndex);
+    }
+}
+
+// SA:COOP: hidden, so that the stubs below may reach them by ADRP without the GOT
+extern "C" __attribute__((visibility("hidden"))) uintptr_t NewScreen_Controls_backto, NewScreen_Game_backto, NewScreen_Display_backto, NewScreen_Audio_backto;
+uintptr_t NewScreen_Controls_backto, NewScreen_Game_backto, NewScreen_Display_backto, NewScreen_Audio_backto;
+extern "C" void NewScreen_Controls_inject(SelectScreen* self)
+{
+    nCurrentItemTab = SetType_Controller;
+    AddSettingsToScreen(self);
+    AddRestoreDefaultsItem(self);
+}
+extern "C" void NewScreen_Game_inject(SelectScreen* self)
+{
+    nCurrentItemTab = SetType_Game;
+    AddSettingsToScreen(self);
+    AddRestoreDefaultsItem(self);
+}
+extern "C" void NewScreen_Display_inject(SelectScreen* self)
+{
+    nCurrentItemTab = SetType_Display;
+    AddSettingsToScreen(self);
+    AddRestoreDefaultsItem(self);
+}
+extern "C" void NewScreen_Audio_inject(SelectScreen* self)
+{
+    nCurrentItemTab = SetType_Audio;
+    AddSettingsToScreen(self);
+    AddRestoreDefaultsItem(self, true);
+}
+
+// SA:COOP: in 2.11.311 the screen is in X19 at the place where the game builds its "MOB_RTD" item, and from the
+// place the stub goes back to only X19 is read (then the game sets renderLastAtBottom and returns): the stub keeps X8
+// as the 2.10 one did, the C function keeps X19.
+#define SACOOP_SCREEN_STUB(_name) \
+    __attribute__((naked)) void _name##_stub(void) \
+    { \
+        asm volatile("stp x8, x30, [sp, #-16]!\n" \
+                     "mov x0, x19\n" \
+                     "bl " #_name "_inject\n" \
+                     "ldp x8, x30, [sp], #16\n" \
+                     "adrp x16, " #_name "_backto\n" \
+                     "ldr x16, [x16, :lo12:" #_name "_backto]\n" \
+                     "br x16\n"); \
+    }
+SACOOP_SCREEN_STUB(NewScreen_Controls)
+SACOOP_SCREEN_STUB(NewScreen_Game)
+SACOOP_SCREEN_STUB(NewScreen_Display)
+SACOOP_SCREEN_STUB(NewScreen_Audio)
+
+DECL_HOOK(void*, NewScreen_Language, SelectScreen* self)
+{
+    nCurrentItemTab = SetType_Language;
+    NewScreen_Language(self);
+    AddSettingsToScreen(self);
+    return self;
+}
+
+int AddImageToListPatched(const char* imgName, bool registerIt)
+{
+    for(unsigned char i = 0; i < (MAX_IMG_ARCHIVES + 2); ++i)
+    {
+        if(pNewStreamingFiles[i].m_name[0] == '\0')
+        {
+            strncpy((char*)pNewStreamingFiles[i].m_name, imgName, 40);
+            pNewStreamingFiles[i].m_bRegister = registerIt;
+            pNewStreamingFiles[i].m_lsn = CdStreamOpen(imgName, false);
+            return i;
+        }
+    }
+    logger->Error("Not enough space in CStreaming::ms_files for %s!", imgName);
+    return 0;
+}
+
+DECL_HOOK(void*, GetTextureFromDB_HOOKED, const char* texName)
+{
+    int size = gTextureLookupFns.size();
+    for(int i = 0; i < size; ++i)
+    {
+        void* tex = gTextureLookupFns[i](texName);
+        if(tex) return tex;
+    }
+    
+    RwTexture* tex = (RwTexture*)GetTextureFromDB_HOOKED(texName);
+    return tex;
+}
+
+DECL_HOOKv(RenderEffects)
+{
+    RenderEffects();
+    int size = gRenderOfTypeFns[ROfType_Effects].size();
+    for(int i = 0; i < size; ++i)
+    {
+        gRenderOfTypeFns[ROfType_Effects][i](NULL);
+    }
+}
+DECL_HOOKv(RenderMenu, void* self)
+{
+    RenderMenu(self);
+    int size = gRenderOfTypeFns[ROfType_Menu].size();
+    for(int i = 0; i < size; ++i)
+    {
+        gRenderOfTypeFns[ROfType_Menu][i](self);
+    }
+}
+DECL_HOOKv(RenderPed, void* self)
+{
+    RenderPed(self);
+    int size = gRenderOfTypeFns[ROfType_Ped].size();
+    for(int i = 0; i < size; ++i)
+    {
+        gRenderOfTypeFns[ROfType_Ped][i](self);
+    }
+}
+DECL_HOOKv(RenderVehicle, void* self)
+{
+    RenderVehicle(self);
+    int size = gRenderOfTypeFns[ROfType_Vehicle].size();
+    for(int i = 0; i < size; ++i)
+    {
+        gRenderOfTypeFns[ROfType_Vehicle][i](self);
+    }
+}
+DECL_HOOKv(RenderObject, void* self)
+{
+    RenderObject(self);
+    int size = gRenderOfTypeFns[ROfType_Object].size();
+    for(int i = 0; i < size; ++i)
+    {
+        gRenderOfTypeFns[ROfType_Object][i](self);
+    }
+}
+DECL_HOOKv(DrawRadarBlips, float circleSize)
+{
+    DrawRadarBlips(circleSize);
+
+    if(gMobileMenu->m_bDrawMenuMap)
+    {
+        int size = gRenderOfTypeFns[ROfType_MapBlips].size();
+        for(int i = 0; i < size; ++i)
+        {
+            float circSize = circleSize;
+            gRenderOfTypeFns[ROfType_MapBlips][i]((void*)&circSize);
+        }
+    }
+    else
+    {
+        int size = gRenderOfTypeFns[ROfType_RadarBlips].size();
+        for(int i = 0; i < size; ++i)
+        {
+            float circSize = circleSize;
+            gRenderOfTypeFns[ROfType_RadarBlips][i]((void*)&circSize);
+        }
+    }
+}
+DECL_HOOKv(MainMenuAddItems, FlowScreen* self)
+{
+    MainMenuAddItems(self);
+    curLoc = self->m_bIsPauseScreen ? STB_Pause : STB_MainMenu;
+    curScr = self;
+    nCurScrItemsOffset = self->items.Count();
+
+    // Custom tabs!
+    int size = gMoreSettingButtons[curLoc].size();
+    AdditionalSettingsButton* pBtn;
+    for(int i = 0; i < size; ++i)
+    {
+        pBtn = gMoreSettingButtons[curLoc][i];
+        if(!pBtn->bUsesMenu)
+            AddSettingsButton(self, pBtn->szName, pBtn->szTextureName, OnTabButtonClicked);
+    }
+    // SA:COOP: 2.11.311's main menu has no "EXIT" item (no MainMenuScreen::OnExit), so none is taken away or brought back
+    // Custom tabs!
+}
+DECL_HOOKv(StartGameAddItems, FlowScreen* self)
+{
+    StartGameAddItems(self);
+
+    curScr = self;
+    curLoc = STB_StartGame;
+    nCurScrItemsOffset = self->items.Count();
+
+    // Custom tabs!
+    int size = gMoreSettingButtons[STB_StartGame].size();
+    AdditionalSettingsButton* pBtn;
+    for(int i = 0; i < size; ++i)
+    {
+        pBtn = gMoreSettingButtons[STB_StartGame][i];
+        if(!pBtn->bUsesMenu)
+            AddSettingsButton(self, pBtn->szName, pBtn->szTextureName, OnTabButtonClicked);
+    }
+    // Custom tabs!
+}
+bool GeometrySetPrelitConstantColor(RpGeometry* geometry, CRGBA clr)
+{
+    if((geometry->flags & rpGEOMETRYPRELIT) == 0) return false;
+    RpGeometryLock(geometry, 4095);
+
+    RwRGBA* prelitClrPtr = geometry->preLitLum;
+    if(prelitClrPtr)
+    {
+        RwInt32 numOfPrelits = geometry->numVertices;
+        if(numOfPrelits)
+        {
+            memset(prelitClrPtr, clr.val, numOfPrelits * sizeof(RwRGBA));
+        }
+    }
+    
+    RpGeometryUnlock(geometry);
+    return true;
+}
+
+
+
+/* !!! OUR SAUTILS INTERFACE IS BELOW !!! */
+
+void SAUtils::InitializeFunctions()
+{
+    SET_TO(OnRestoreDefaultsFn,         aml->GetSym(pGameHandle, "_ZN12SelectScreen17OnRestoreDefaultsEPS_i"));
+    SET_TO(OnRestoreDefaultsAudioFn,    aml->GetSym(pGameHandle, "_ZN11AudioScreen17OnRestoreDefaultsEP12SelectScreeni"));
+    SET_TO(GetTextureFromDB,            aml->GetSym(pGameHandle, "_ZN22TextureDatabaseRuntime10GetTextureEPKc"));
+    SET_TO(ProcessMenuPending,          aml->GetSym(pGameHandle, "_ZN10MobileMenu14ProcessPendingEv"));
+    SET_TO(InitializeMenuPtr,           aml->GetSym(pGameHandle, "_ZN16CharSelectScreenC2EPKcb"));
+    SET_TO(LoadTextureDB,               aml->GetSym(pGameHandle, "_ZN22TextureDatabaseRuntime4LoadEPKcb21TextureDatabaseFormat"));
+    SET_TO(GetTexDB,                    aml->GetSym(pGameHandle, "_ZN22TextureDatabaseRuntime11GetDatabaseEPKc"));
+    SET_TO(RegisterTexDB,               aml->GetSym(pGameHandle, "_ZN22TextureDatabaseRuntime8RegisterEPS_"));
+    SET_TO(UnregisterTexDB,             aml->GetSym(pGameHandle, "_ZN22TextureDatabaseRuntime10UnregisterEPS_"));
+    SET_TO(CdStreamOpen,                aml->GetSym(pGameHandle, "_Z12CdStreamOpenPKcb"));
+    SET_TO(AddSettingsItemFn,           aml->GetSym(pGameHandle, "_ZN12SelectScreen7AddItemEPNS_13MenuSelectionE"));
+    SET_TO(AddImageToList,              aml->GetSym(pGameHandle, "_ZN10CStreaming14AddImageToListEPKcb"));
+    SET_TO(WidgetButton_Constructor,    aml->GetSym(pGameHandle, "_ZN13CWidgetButtonC2EPKcRK14WidgetPositionjj10HIDMapping"));
+    SET_TO(SetSpriteTexture,            aml->GetSym(pGameHandle, "_ZN9CSprite2d10SetTextureEPc"));
+    SET_TO(CopyRWTexture,               aml->GetSym(pGameHandle, "_ZN15CClothesBuilder11CopyTextureEP9RwTexture"));
+    SET_TO(RwTextureCreate,             aml->GetSym(pGameHandle, "_Z15RwTextureCreateP8RwRaster"));
+    SET_TO(RwTextureDestroy,            aml->GetSym(pGameHandle, "_Z16RwTextureDestroyP9RwTexture"));
+    SET_TO(RtPNGImageRead,              aml->GetSym(pGameHandle, "_Z14RtPNGImageReadPKc"));
+    SET_TO(RtBMPImageRead,              aml->GetSym(pGameHandle, "_Z14RtBMPImageReadPKc"));
+    SET_TO(RwImageFindRasterFormat,     aml->GetSym(pGameHandle, "_Z23RwImageFindRasterFormatP7RwImageiPiS1_S1_S1_"));
+    SET_TO(RwRasterCreate,              aml->GetSym(pGameHandle, "_Z14RwRasterCreateiiii"));
+    SET_TO(RwRasterSetFromImage,        aml->GetSym(pGameHandle, "_Z20RwRasterSetFromImageP8RwRasterP7RwImage"));
+    SET_TO(RwImageDestroy,              aml->GetSym(pGameHandle, "_Z14RwImageDestroyP7RwImage"));
+    
+    SET_TO(Widget_IsTouched,            aml->GetSym(pGameHandle, "_ZN7CWidget9IsTouchedEP9CVector2D"));
+    SET_TO(Widget_IsDoubleTapped,       aml->GetSym(pGameHandle, "_ZN7CWidget14IsDoubleTappedEv"));
+    SET_TO(Widget_IsReleased,           aml->GetSym(pGameHandle, "_ZN7CWidget10IsReleasedEP9CVector2D"));
+    SET_TO(Widget_IsSwipedLeft,         aml->GetSym(pGameHandle, "_ZN7CWidget12IsSwipedLeftEv"));
+    SET_TO(Widget_IsSwipedRight,        aml->GetSym(pGameHandle, "_ZN7CWidget13IsSwipedRightEv"));
+    SET_TO(Widget_IsSwipedUp,           aml->GetSym(pGameHandle, "_ZN7CWidget10IsSwipedUpEv"));
+    SET_TO(Widget_IsSwipedDown,         aml->GetSym(pGameHandle, "_ZN7CWidget12IsSwipedDownEv"));
+    SET_TO(Touch_IsWidgetTouched,       aml->GetSym(pGameHandle, "_ZN15CTouchInterface9IsTouchedENS_9WidgetIDsEP9CVector2Di"));
+    SET_TO(Touch_IsWidgetDoubleTapped,  aml->GetSym(pGameHandle, "_ZN15CTouchInterface14IsDoubleTappedENS_9WidgetIDsEbi"));
+    SET_TO(Touch_IsWidgetReleased,      aml->GetSym(pGameHandle, "_ZN15CTouchInterface10IsReleasedENS_9WidgetIDsEP9CVector2Di"));
+    SET_TO(Touch_IsWidgetSwipedLeft,    aml->GetSym(pGameHandle, "_ZN15CTouchInterface12IsSwipedLeftENS_9WidgetIDsEi"));
+    SET_TO(Touch_IsWidgetSwipedRight,   aml->GetSym(pGameHandle, "_ZN15CTouchInterface13IsSwipedRightENS_9WidgetIDsEi"));
+    SET_TO(Touch_IsWidgetSwipedUp,      aml->GetSym(pGameHandle, "_ZN15CTouchInterface10IsSwipedUpENS_9WidgetIDsEi"));
+    SET_TO(Touch_IsWidgetSwipedDown,    aml->GetSym(pGameHandle, "_ZN15CTouchInterface12IsSwipedDownENS_9WidgetIDsEi"));
+
+    SET_TO(RwStreamOpen,                aml->GetSym(pGameHandle, "_Z12RwStreamOpen12RwStreamType18RwStreamAccessTypePKv"));
+    SET_TO(RwStreamFindChunk,           aml->GetSym(pGameHandle, "_Z17RwStreamFindChunkP8RwStreamjPjS1_"));
+    SET_TO(RpClumpStreamRead,           aml->GetSym(pGameHandle, "_Z17RpClumpStreamReadP8RwStream"));
+    SET_TO(RwStreamClose,               aml->GetSym(pGameHandle, "_Z13RwStreamCloseP8RwStreamPv"));
+    SET_TO(GetFirstAtomic,              aml->GetSym(pGameHandle, "_Z14GetFirstAtomicP7RpClump"));
+    SET_TO(SetFilterModeOnAtomicsTextures, aml->GetSym(pGameHandle, "_Z30SetFilterModeOnAtomicsTexturesP8RpAtomic19RwTextureFilterMode"));
+    SET_TO(RpGeometryLock,              aml->GetSym(pGameHandle, "_Z14RpGeometryLockP10RpGeometryi"));
+    SET_TO(RpGeometryUnlock,            aml->GetSym(pGameHandle, "_Z16RpGeometryUnlockP10RpGeometry"));
+    SET_TO(RpGeometryForAllMaterials,   aml->GetSym(pGameHandle, "_Z25RpGeometryForAllMaterialsP10RpGeometryPFP10RpMaterialS2_PvES3_"));
+    SET_TO(RpMaterialSetTexture,        aml->GetSym(pGameHandle, "_Z20RpMaterialSetTextureP10RpMaterialP9RwTexture"));
+    SET_TO(RpAtomicClone,               aml->GetSym(pGameHandle, "_Z13RpAtomicCloneP8RpAtomic"));
+    SET_TO(RpClumpDestroy,              aml->GetSym(pGameHandle, "_Z14RpClumpDestroyP7RpClump"));
+    SET_TO(RwFrameCreate,               aml->GetSym(pGameHandle, "_Z13RwFrameCreatev"));
+    SET_TO(RpAtomicSetFrame,            aml->GetSym(pGameHandle, "_Z16RpAtomicSetFrameP8RpAtomicP7RwFrame"));
+    SET_TO(RenderAtomicWithAlpha,       aml->GetSym(pGameHandle, "_ZN18CVisibilityPlugins21RenderAtomicWithAlphaEP8RpAtomici"));
+    SET_TO(RpGeometryCreate,            aml->GetSym(pGameHandle, "_Z16RpGeometryCreateiij"));
+    SET_TO(RpGeometryTriangleGetMaterial, aml->GetSym(pGameHandle, "_Z29RpGeometryTriangleGetMaterialPK10RpGeometryPK10RpTriangle"));
+    SET_TO(RpGeometryTriangleSetMaterial, aml->GetSym(pGameHandle, "_Z29RpGeometryTriangleSetMaterialP10RpGeometryP10RpTriangleP10RpMaterial"));
+    SET_TO(RpAtomicSetGeometry,         aml->GetSym(pGameHandle, "_Z19RpAtomicSetGeometryP8RpAtomicP10RpGeometryj"));
+    SET_TO(AtomicDefaultRenderCallBack, aml->GetSym(pGameHandle, "_Z27AtomicDefaultRenderCallBackP8RpAtomic"));
+    SET_TO(GetPedFromRef,               aml->GetSym(pGameHandle, "_ZN6CPools6GetPedEi"));
+    SET_TO(GetVehicleFromRef,           aml->GetSym(pGameHandle, "_ZN6CPools10GetVehicleEi"));
+    SET_TO(GetObjectFromRef,            aml->GetSym(pGameHandle, "_ZN6CPools9GetObjectEi"));
+
+    SET_TO(gxtErrorString,              aml->GetSym(pGameHandle, "GxtErrorString"));
+    SET_TO(gMobileMenu,                 aml->GetSym(pGameHandle, "gMobileMenu"));
+    SET_TO(m_snTimeInMilliseconds,      aml->GetSym(pGameHandle, "_ZN6CTimer22m_snTimeInMillisecondsE"));
+    SET_TO(game_FPS,                    aml->GetSym(pGameHandle, "_ZN6CTimer8game_FPSE"));
+    SET_TO(orgWidgetsPtr,               aml->GetSym(pGameHandle, "_ZN15CTouchInterface10m_pWidgetsE"));
+    
+    SET_TO(_ZTVN12SelectScreen15ActionSelectionE, aml->GetSym(pGameHandle, "_ZTVN12SelectScreen15ActionSelectionE"));
+    _ZTVN12SelectScreen15ActionSelectionE += 2*sizeof(void*);
+    SET_TO(_ZTVN12SelectScreen16SettingSelectionE, aml->GetSym(pGameHandle, "_ZTVN12SelectScreen16SettingSelectionE"));
+    _ZTVN12SelectScreen16SettingSelectionE += 2*sizeof(void*);
+    SET_TO(_ZTV13DisplayScreen, aml->GetSym(pGameHandle, "_ZTV13DisplayScreen"));
+    _ZTV13DisplayScreen += 2*sizeof(void*);
+
+    // And also variables
+    SET_TO(ms_pPedPool,                 aml->GetSym(pGameHandle, "_ZN6CPools11ms_pPedPoolE"));
+    SET_TO(ms_pObjectPool,              aml->GetSym(pGameHandle, "_ZN6CPools14ms_pObjectPoolE"));
+    SET_TO(ms_pVehiclePool,             aml->GetSym(pGameHandle, "_ZN6CPools15ms_pVehiclePoolE"));
+}
+
+// SA:COOP: the instructions of 2.11.311 this port changes or jumps over, each with the word it must find there. Another
+// word means another build of the game, and then SAUtils changes nothing (main.cpp does not initialise it).
+static const uint32_t kChecked211[][2] = {
+    {0x555950, 0xF1001E9F}, // CStreaming::Init2: cmp x20, #7 (the IMG loop, 8 files)
+    {0x4FE5F8, 0xF117C29F}, // CTouchInterface::CreateAll: cmp x20, #0x5f0 (190 widgets of 8 bytes)
+    {0x500674, 0xF117C29F}, // CTouchInterface::DeleteAll
+    {0x5016F8, 0xF117C29F}, // CTouchInterface::Update
+    {0x501780, 0xF117C29F}, // CTouchInterface::Update
+    {0x501064, 0xF117C2BF}, // CTouchInterface::Clear: cmp x21, #0x5f0
+    {0x5010EC, 0xF117C29F}, // CTouchInterface::Clear
+    {0x5012DC, 0xF117C27F}, // CTouchInterface::Clear: cmp x19, #0x5f0
+    {0x501818, 0xF117C29F}, // CTouchInterface::DrawAll
+    {0x503980, 0xF117C29F}, // CTouchInterface::AnyWidgetsUsingAltBack
+    {0x5018CC, 0x5280BD15}, // CTouchInterface::VisualizeAll: mov w21, #0x5e8 (the last widget's place)
+    {0x500EEC, 0x7102F2BF}, // CTouchInterface::Clear: cmp w21, #0xbc, b.hi (on while the index is below 189)
+    {0x500F74, 0x7102F2FF}, // cmp w23, #0xbc
+    {0x501468, 0x7102F27F}, // cmp w19, #0xbc
+    {0x500F60, 0x7102F6BF}, // cmp w21, #0xbd, b.lo
+    {0x500FE0, 0x7102F6FF}, // cmp w23, #0xbd
+    {0x5014F4, 0x7102F67F}, // cmp w19, #0xbd
+    {0x711208, 0x52800400}, // ControlsScreen(): mov w0, #0x20, the "MOB_RTD" item the stub builds itself
+    {0x71123C, 0x52800028}, // mov w8, #1: renderLastAtBottom, where the stub goes back
+    {0x716B08, 0x52800400}, // GameScreen()
+    {0x716B3C, 0x52800028},
+    {0x716D58, 0x52800400}, // DisplayScreen()
+    {0x716D94, 0x52800028},
+    {0x716F08, 0x52800400}, // AudioScreen()
+    {0x716F48, 0x52800028},
+};
+bool Sacoop211Fits(uintptr_t lib)
+{
+    for(auto& site : kChecked211)
+    {
+        uint32_t word = *(uint32_t*)(lib + site[0]);
+        if(word != site[1])
+        {
+            logger->Error("Not GTA:SA 2.11.311: 0x%X holds 0x%08X instead of 0x%08X", site[0], word, site[1]);
+            return false;
+        }
+    }
+    return true;
+}
+static void Write211(uintptr_t at, uint32_t word)
+{
+    aml->Write(pGameLib + at, (uintptr_t)&word, sizeof(word));
+}
+static void PointGot211(uintptr_t at, void* to)
+{
+    aml->Unprot(pGameLib + at, sizeof(void*));
+    *(uintptr_t*)(pGameLib + at) = (uintptr_t)to;
+}
+
+void SAUtils::InitializeSAUtils()
+{
+    using namespace sacoop_a64;
+
+    // Bump IMG limit: CStreaming::ms_files is read only through its GOT slot. The loop of Init2 goes on while the index
+    // it has just loaded is below the immediate: MAX_IMG_ARCHIVES + 1 loads all MAX_IMG_ARCHIVES + 2 files.
+    PointGot211(0x838298, pNewStreamingFiles);
+    Write211(0x555950, WithImm12(0xF1001E9F, MAX_IMG_ARCHIVES + 1));
+    aml->Redirect(aml->GetSym(pGameHandle, "_ZN10CStreaming14AddImageToListEPKcb"), (uintptr_t)AddImageToListPatched);
+    logger->Info("IMG limit has been bumped!");
+
+    // Bump settings limit: MobileSettings::settings is read only through its GOT slot (153 places)
+    memcpy(pNewSettings, (void*)aml->GetSym(pGameHandle, "_ZN14MobileSettings8settingsE"), MODS_SETTINGS_STARTING_FROM * sizeof(MobileSettings::Setting));
+    PointGot211(0x8373D0, pNewSettings);
+
+    // Bump widgets limit: CTouchInterface::m_pWidgets is read only through its GOT slot
+    PointGot211(0x837348, pNewWidgets);
+    for(uintptr_t at : {0x4FE5F8, 0x500674, 0x5016F8, 0x501780, 0x501064, 0x5010EC, 0x5012DC, 0x501818, 0x503980})
+    {
+        Write211(at, WithImm12(*(uint32_t*)(pGameLib + at), MAX_WIDGETS * sizeof(void*)));
+    }
+    Write211(0x5018CC, WithImm16(0x5280BD15, (MAX_WIDGETS - 1) * sizeof(void*))); // Visualize all
+    for(uintptr_t at : {0x500EEC, 0x500F74, 0x501468}) Write211(at, WithImm12(*(uint32_t*)(pGameLib + at), MAX_WIDGETS - 2)); // Clear
+    for(uintptr_t at : {0x500F60, 0x500FE0, 0x5014F4}) Write211(at, WithImm12(*(uint32_t*)(pGameLib + at), MAX_WIDGETS - 1)); // Clear
+    HOOKPLT(CreateAllWidgets,           pGameLib + 0x8481A0);
+
+    // Hook functions
+    HOOKPLT(AsciiToGxtChar,             pGameLib + 0x83F058);
+    HOOKPLT(SelectScreenOnDestroy,      pGameLib + 0x84D490);
+    HOOKPLT(SettingSelectionRender,     pGameLib + 0x8339E0); // vtable fn
+    HOOKPLT(GxtTextGet,                 pGameLib + 0x83EF30);
+    HOOKPLT(SettingsScreen_Construct,   pGameLib + 0x84D4F0);
+    HOOKPLT(InitialiseRenderWare,       pGameLib + 0x846730);
+    HOOKPLT(InitialiseGame_SecondPass,  pGameLib + 0x845EE0);
+    HOOKPLT(PlayerProcess,              pGameLib + 0x846B28);
+    HOOK(RenderEffects,                 aml->GetSym(pGameHandle, "_Z13RenderEffectsv"));
+    HOOKPLT(RenderMenu,                 pGameLib + 0x846670);
+    HOOK(RenderPed,                     aml->GetSym(pGameHandle, "_ZN4CPed6RenderEv"));
+    HOOK(RenderVehicle,                 aml->GetSym(pGameHandle, "_ZN8CVehicle6RenderEv"));
+    HOOK(RenderObject,                  aml->GetSym(pGameHandle, "_ZN7CObject6RenderEv"));
+    HOOKPLT(DrawRadarBlips,             pGameLib + 0x848570);
+    HOOKPLT(GetTextureFromDB_HOOKED,    pGameLib + 0x848708);
+    HOOKPLT(MainMenuAddItems,           pGameLib + 0x84D458);
+    HOOKPLT(StartGameAddItems,          pGameLib + 0x833FE0); // vtable fn
+
+    // Hooked settings functions
+    NewScreen_Controls_backto = pGameLib + 0x71123C; aml->Redirect(pGameLib + 0x711208, (uintptr_t)NewScreen_Controls_stub);
+    NewScreen_Game_backto = pGameLib + 0x716B3C;     aml->Redirect(pGameLib + 0x716B08, (uintptr_t)NewScreen_Game_stub);
+    NewScreen_Display_backto = pGameLib + 0x716D94;  aml->Redirect(pGameLib + 0x716D58, (uintptr_t)NewScreen_Display_stub);
+    NewScreen_Audio_backto = pGameLib + 0x716F44;    aml->Redirect(pGameLib + 0x716F08, (uintptr_t)NewScreen_Audio_stub);
+    HOOKPLT(NewScreen_Language,         pGameLib + 0x84D530);
+
+    InitializeFunctions();
+    SET_TO(WorldPlayers,                aml->GetSym(pGameHandle, "_ZN6CWorld7PlayersE"));
+
+    // Scripting
+    InitializeSAScripting();
+}
+
+/* Interface */
+/* Interface */
+/* Interface */
+
+uintptr_t SAUtils::IsFLALoaded()
+{
+    return m_pHasFLA;
+}
+
+int SAUtils::AddSettingsItem(eTypeOfSettings typeOf, const char* name, int initVal, int minVal, int maxVal, OnSettingChangedFn fnOnValueChange, bool isSlider, void* switchesArray)
+{
+    if(nNextSettingNum >= MAX_SETTINGS) return -1;
+
+    ++nNextSettingNum;
+    AdditionalSetting* pNew = new AdditionalSetting;
+    pNew->nSettingId = nNextSettingNum;
+    pNew->eType = typeOf;
+    strncpy(pNew->szName, name, 32);
+    pNew->fnOnValueChange = fnOnValueChange;
+    pNew->byteItemType = isSlider ? ItemType_Slider : ItemType_WithItems;
+    pNew->nInitVal = (int)initVal;
+    pNew->nSavedVal = (int)initVal;
+    pNew->nMaxVal = maxVal;
+    pNew->pOwnData = NULL;
+    gMoreSettings.push_back(pNew);
+
+    pNewSettings[nNextSettingNum].values = (const char**)switchesArray; // Items of that setting
+    pNewSettings[nNextSettingNum].value = initVal; // Current value
+    pNewSettings[nNextSettingNum].defaultValue = initVal;
+    pNewSettings[nNextSettingNum].min = minVal; // Min slider value (min is -2millions) OR min count of items (keep it 0 maybe, if u dont need others)
+    pNewSettings[nNextSettingNum].max = maxVal; // Max slider value (max is 2millions) OR max count-1 of items
+    pNewSettings[nNextSettingNum].type = isSlider ? MST_Range : MST_Toggle; // Declare it as a slider (flags???)
+
+    return nNextSettingNum;
+}
+
+int SAUtils::ValueOfSettingsItem(int settingId)
+{
+    if(settingId < 0 || settingId > nNextSettingNum) return 0;
+    return pNewSettings[settingId].value;
+}
+
+// 1.1
+
+int SAUtils::AddClickableItem(eTypeOfSettings typeOf, const char* name, int initVal, int minVal, int maxVal, const char** switchesArray, OnSettingChangedFn fnOnValueChange)
+{
+    return AddClickableItem(typeOf, name, initVal, minVal, maxVal, switchesArray, fnOnValueChange, NULL);
+}
+int SAUtils::AddClickableItem(eTypeOfSettings typeOf, const char* name, int initVal, int minVal, int maxVal, const char** switchesArray, OnSettingChangedFn fnOnValueChange, void* data)
+{
+    if(nNextSettingNum >= MAX_SETTINGS) return -1;
+
+    ++nNextSettingNum;
+    AdditionalSetting* pNew = new AdditionalSetting;
+    pNew->nSettingId = nNextSettingNum;
+    pNew->eType = typeOf;
+    strncpy(pNew->szName, name, 32);
+    pNew->fnOnValueChange = fnOnValueChange;
+    pNew->fnOnValueDraw = NULL;
+    pNew->fnOnButtonPressed = NULL;
+    pNew->byteItemType = ItemType_WithItems;
+    pNew->nInitVal = (int)initVal;
+    pNew->nSavedVal = (int)initVal;
+    pNew->nMaxVal = maxVal;
+    pNew->pOwnData = data;
+    gMoreSettings.push_back(pNew);
+
+    pNewSettings[nNextSettingNum].values = switchesArray;
+    pNewSettings[nNextSettingNum].value = initVal;
+    pNewSettings[nNextSettingNum].defaultValue = initVal;
+    pNewSettings[nNextSettingNum].min = minVal;
+    pNewSettings[nNextSettingNum].max = maxVal;
+    pNewSettings[nNextSettingNum].type = MST_Toggle;
+
+    return nNextSettingNum;
+}
+
+int SAUtils::AddSliderItem(eTypeOfSettings typeOf, const char* name, int initVal, int minVal, int maxVal, OnSettingChangedFn fnOnValueChange, OnSettingDrawedFn fnOnValueDraw)
+{
+    return AddSliderItem(typeOf, name, initVal, minVal, maxVal, fnOnValueChange, fnOnValueDraw, NULL);
+}
+int SAUtils::AddSliderItem(eTypeOfSettings typeOf, const char* name, int initVal, int minVal, int maxVal, OnSettingChangedFn fnOnValueChange, OnSettingDrawedFn fnOnValueDraw, void* data)
+{
+    if(nNextSettingNum >= MAX_SETTINGS) return -1;
+
+    ++nNextSettingNum;
+    AdditionalSetting* pNew = new AdditionalSetting;
+    pNew->nSettingId = nNextSettingNum;
+    pNew->eType = typeOf;
+    strncpy(pNew->szName, name, 32);
+    pNew->fnOnValueChange = fnOnValueChange;
+    pNew->fnOnValueDraw = fnOnValueDraw;
+    pNew->fnOnButtonPressed = NULL;
+    pNew->byteItemType = ItemType_Slider;
+    pNew->nInitVal = (int)initVal;
+    pNew->nSavedVal = (int)initVal;
+    pNew->nMaxVal = maxVal;
+    pNew->pOwnData = data;
+    gMoreSettings.push_back(pNew);
+
+    pNewSettings[nNextSettingNum].values = NULL;
+    pNewSettings[nNextSettingNum].value = initVal;
+    pNewSettings[nNextSettingNum].defaultValue = initVal;
+    pNewSettings[nNextSettingNum].min = minVal;
+    pNewSettings[nNextSettingNum].max = maxVal;
+    pNewSettings[nNextSettingNum].type = MST_Range;
+
+    return nNextSettingNum;
+}
+
+// 1.2
+void SAUtils::AddButton(eTypeOfSettings typeOf, const char* name, OnButtonPressedFn fnOnButtonPressed)
+{
+    AdditionalSetting* pNew = new AdditionalSetting;
+    pNew->nSettingId = -1;
+    pNew->eType = typeOf;
+    strncpy(pNew->szName, name, 32);
+    pNew->fnOnValueChange = NULL;
+    pNew->fnOnValueDraw = NULL;
+    pNew->fnOnButtonPressed = fnOnButtonPressed;
+    pNew->byteItemType = ItemType_Button;
+    pNew->nInitVal = 0;
+    pNew->nSavedVal = 0;
+    pNew->nMaxVal = 0;
+    gMoreSettings.push_back(pNew);
+}
+
+uintptr_t* SAUtils::AddTextureDB(const char* name, bool registerMe)
+{
+    if(!name || !name[0]) return NULL;
+    AdditionalTexDB* pNew = new AdditionalTexDB;
+    strncpy(pNew->szName, name, 32);
+    pNew->cacheType = 6;
+    pNew->bRegister = registerMe;
+    pNew->nDBPointer = 0;
+    gMoreTexDBs.push_back(pNew);
+
+    if(g_bIsGameStartedAlready)
+    {
+        pNew->nDBPointer = LoadTextureDB(name, false, 6);
+        if(pNew->nDBPointer != 0 && registerMe) RegisterTexDB(pNew->nDBPointer);
+    }
+    return &pNew->nDBPointer;
+}
+
+int* SAUtils::GetSettingValuePointer(int settingId)
+{
+    return &pNewSettings[nNextSettingNum].value;
+}
+
+void SAUtils::AddIMG(const char* imgName)
+{
+    if(!imgName || !imgName[0]) return;
+    gMoreIMGs.push_back(imgName);
+
+    if(g_bIsGameStartedAlready) AddImageToList(imgName, false);
+}
+
+// 1.3
+static unsigned char nTabsIdCount = SETTINGS_COUNT - 1;
+eTypeOfSettings SAUtils::AddSettingsTab(const char* name, const char* textureName)
+{
+    AdditionalSettingsButton* pNew = new AdditionalSettingsButton;
+    strncpy(pNew->szName, name, 32);
+    strncpy(pNew->szTextureName, textureName, 32);
+    pNew->bUsesMenu = true;
+    gMoreSettingButtons[STB_Settings].push_back(pNew);
+    return (eTypeOfSettings)(++nTabsIdCount);
+}
+
+unsigned int SAUtils::GetCurrentMs()
+{
+    return *m_snTimeInMilliseconds;
+}
+
+float SAUtils::GetCurrentFPS()
+{
+    return *game_FPS;
+}
+
+uintptr_t SAUtils::GetTextureDB(const char* texDbName)
+{
+    return GetTexDB(texDbName);
+}
+
+void SAUtils::RegisterTextureDB(uintptr_t textureDbPtr)
+{
+    RegisterTexDB(textureDbPtr);
+}
+
+void SAUtils::UnregisterTextureDB(uintptr_t textureDbPtr)
+{
+    UnregisterTexDB(textureDbPtr);
+}
+
+uintptr_t SAUtils::GetTexture(const char* texName)
+{
+    return (uintptr_t)GetTextureFromDB(texName);
+}
+
+void SAUtils::AddOnWidgetsCreateListener(SimpleFn fn)
+{
+    if(fn == NULL) return;
+    gCreateWidgetFns.push_back(fn);
+}
+
+void SAUtils::AddPlayerUpdateListener(OnPlayerProcessFn fn, bool post)
+{
+    if(fn == NULL) return;
+    if(post) gPlayerUpdatePostFns.push_back(fn);
+    else     gPlayerUpdateFns.push_back(fn);
+}
+
+int SAUtils::FindFreeWidgetId()
+{
+    for(int i = MAX_WIDGETS_GAME; i < MAX_WIDGETS; ++i)
+    {
+        if(pNewWidgets[i] == NULL) return i;
+    }
+    return -1;
+}
+
+CWidgetButton* SAUtils::CreateWidget(int widgetId, int x, int y, float scale, const char* textureName)
+{
+    if(widgetId >= MAX_WIDGETS ||
+       widgetId < WIDGETID_MAX ||
+       pNewWidgets[widgetId] != NULL) return NULL;
+
+    CWidgetButton* widget = New<CWidgetButton>();
+    WidgetButton_Constructor(widget, textureName, WidgetPosition(x, y, scale), 1, 0, HID_MAPPING_UNKNOWN);
+    pNewWidgets[widgetId] = widget;
+
+    return widget;
+}
+
+int SAUtils::GetWidgetIndex(CWidgetButton* widget)
+{
+    for(int i = MAX_WIDGETS_GAME; i < MAX_WIDGETS; ++i)
+        if(pNewWidgets[i] == widget) return i;
+    return -1;
+}
+
+void SAUtils::SetWidgetIcon(CWidgetButton* widget, uintptr_t texturePtr)
+{
+    RwTextureDestroy(widget->widgetSprite.m_pTexture);
+    widget->widgetSprite.m_pTexture = NULL;
+
+    if(texturePtr != 0)
+    {
+        RwTexture* org = (RwTexture*)texturePtr;
+        RwTexture* tex = CopyRWTexture(org);
+        tex->filterAddressing = org->filterAddressing;
+        widget->widgetSprite.m_pTexture = tex;
+    }
+}
+
+void SAUtils::SetWidgetIcon(CWidgetButton* widget, const char* textureName)
+{
+    SetSpriteTexture(&widget->widgetSprite, textureName);
+}
+
+void SAUtils::SetWidgetIcon2(CWidgetButton* widget, uintptr_t texturePtr)
+{
+    RwTextureDestroy(widget->additionalSprite.m_pTexture);
+    widget->additionalSprite.m_pTexture = NULL;
+
+    if(texturePtr != 0)
+    {
+        RwTexture* org = (RwTexture*)texturePtr;
+        RwTexture* tex = CopyRWTexture(org);
+        tex->filterAddressing = org->filterAddressing;
+        widget->additionalSprite.m_pTexture = tex;
+    }
+}
+
+void SAUtils::SetWidgetIcon2(CWidgetButton* widget, const char* textureName)
+{
+    SetSpriteTexture(&widget->additionalSprite, textureName);
+}
+
+void SAUtils::ToggleWidget(CWidgetButton* widget, bool enable)
+{
+    widget->enabled = enable;
+}
+
+bool SAUtils::IsWidgetEnabled(int widgetId)
+{
+    return pNewWidgets[widgetId]->enabled;
+}
+
+void SAUtils::ClearWidgetTapHistory(int widgetId)
+{
+    memset(pNewWidgets[widgetId]->tapTimes, 0, sizeof(float)*10);
+}
+
+void SAUtils::ClearWidgetTapHistory(CWidgetButton* widget)
+{
+    memset(widget->tapTimes, 0, sizeof(float)*10);
+}
+
+int SAUtils::GetWidgetState(CWidgetButton* widget, eWidgetState stateToGet)
+{
+    if(!widget->enabled) return false;
+    switch(stateToGet)
+    {
+        default: return false;
+
+        case WState_Touched:
+            return Widget_IsTouched(widget);
+
+        case WState_Released:
+            return Widget_IsReleased(widget);
+
+        case WState_DoubleTapped:
+            return Widget_IsDoubleTapped(widget);
+
+        case WState_SwipedLeft:
+            return Widget_IsSwipedLeft(widget);
+
+        case WState_SwipedRight:
+            return Widget_IsSwipedRight(widget);
+
+        case WState_SwipedUp:
+            return Widget_IsSwipedUp(widget);
+
+        case WState_SwipedDown:
+            return Widget_IsSwipedDown(widget);
+    }
+}
+
+int SAUtils::GetWidgetState(int widgetId, eWidgetState stateToGet, bool doDoubleTapEff, int frames)
+{
+    if(!pNewWidgets[widgetId]->enabled) return false;
+    switch(stateToGet)
+    {
+        default: return false;
+
+        case WState_Touched:
+            return Touch_IsWidgetTouched(widgetId, NULL, frames);
+
+        case WState_Released:
+            return Touch_IsWidgetReleased(widgetId, NULL, frames);
+
+        case WState_DoubleTapped:
+            return Touch_IsWidgetDoubleTapped(widgetId, doDoubleTapEff, frames);
+
+        case WState_SwipedLeft:
+            return Touch_IsWidgetSwipedLeft(widgetId, frames);
+
+        case WState_SwipedRight:
+            return Touch_IsWidgetSwipedRight(widgetId, frames);
+
+        case WState_SwipedUp:
+            return Touch_IsWidgetSwipedUp(widgetId, frames);
+
+        case WState_SwipedDown:
+            return Touch_IsWidgetSwipedDown(widgetId, frames);
+    }
+}
+
+void SAUtils::GetWidgetPos(int widgetId, float* x, float* y, float* sx, float* sy)
+{
+    WidgetPosition& p  = pNewWidgets[widgetId]->posScale;
+    if(x != NULL)  *x  = p.pos.x;
+    if(y != NULL)  *y  = p.pos.y;
+    if(sx != NULL) *sx = p.scale.x;
+    if(sy != NULL) *sy = p.scale.y;
+}
+
+void SAUtils::SetWidgetPos(int widgetId, float x, float y, float sx, float sy)
+{
+    if(widgetId >= MAX_WIDGETS || widgetId < WIDGETID_MAX) return;
+    WidgetPosition& p = pNewWidgets[widgetId]->posScale;
+    p.pos.x = x;    p.pos.y = y;
+    p.scale.x = sx; p.scale.y = sy;
+}
+
+void* SAUtils::LoadRwTextureFromPNG(const char* fn)
+{
+    RwTexture* pTexture = NULL;
+    if (RwImage* pImage = RtPNGImageRead(fn))
+    {
+        int width, height, depth, flags;
+        RwImageFindRasterFormat(pImage, rwRASTERTYPETEXTURE, &width, &height, &depth, &flags);
+        if (RwRaster* pRaster = RwRasterCreate(width, height, depth, flags))
+        {
+            RwRasterSetFromImage(pRaster, pImage);
+            pTexture = RwTextureCreate(pRaster);
+        }
+        RwImageDestroy(pImage);
+    }
+    return pTexture;
+}
+
+void* SAUtils::LoadRwTextureFromBMP(const char* fn)
+{
+    RwTexture* pTexture = NULL;
+    if(RwImage* pImage = RtBMPImageRead(fn))
+    {
+        int width, height, depth, flags;
+        RwImageFindRasterFormat(pImage, rwRASTERTYPETEXTURE, &width, &height, &depth, &flags);
+        if(RwRaster* pRaster = RwRasterCreate(width, height, depth, flags | 0x4))
+        {
+            RwRasterSetFromImage(pRaster, pImage);
+            pTexture = RwTextureCreate(pRaster);
+        }
+        RwImageDestroy(pImage);
+    }
+    return pTexture;
+}
+
+void SAUtils::AddOnRWInitListener(SimpleFn fn)
+{
+    gInitRWFns.push_back(fn);
+}
+
+void SAUtils::AddTextureLookupListener(LookingForTextureFn fn)
+{
+    gTextureLookupFns.push_back(fn);
+}
+
+int ScriptSACommandInner(const SCRIPT_COMMAND *, va_list);
+int SAUtils::ScriptCommand(const SCRIPT_COMMAND *pScriptCommand, ...)
+{
+    va_list ap;
+    va_start(ap, pScriptCommand);
+    return ScriptSACommandInner(pScriptCommand, ap);
+}
+
+void SAUtils::AddOnRenderListener(eRenderOfType typeOf, SimpleDataFn fn)
+{
+    if(typeOf >= RENDEROFTYPE_MAX) return;
+    gRenderOfTypeFns[typeOf].push_back(fn);
+}
+
+// 1.4.1
+void SAUtils::AddSettingsTabButton(const char* name, SimpleDataFn fn, eSettingsTabButtonLoc loc, const char* textureName, void* data)
+{
+    AdditionalSettingsButton* pNew = new AdditionalSettingsButton;
+    strncpy(pNew->szName, name, 32);
+    strncpy(pNew->szTextureName, textureName, 32);
+    pNew->bUsesMenu = false;
+    pNew->pMenuData = data;
+    pNew->fnButtonPressed = fn;
+    pNew->nBtnLoc = loc;
+    gMoreSettingButtons[loc].push_back(pNew);
+    if(loc == STB_Settings) ++nTabsIdCount;
+}
+
+bool SAUtils::LoadDFF(const char* name, bool doPrelit, RpAtomic** atomic, RwFrame** frame)
+{
+    RpClump* clump = NULL;
+    RwStream* stream = RwStreamOpen(2, 1, name);
+    if(!stream || !RwStreamFindChunk(stream, 16, 0, 0)) return false;
+    clump = RpClumpStreamRead(stream);
+    RwStreamClose(stream, 0);
+    if(!clump) return false;
+
+    RpAtomic* FirstAtomic = GetFirstAtomic(clump);
+    if(!FirstAtomic) return false;
+    //SetFilterModeOnAtomicsTextures(FirstAtomic, 4);
+
+    if(doPrelit) GeometrySetPrelitConstantColor(FirstAtomic->geometry, rgbaWhite);
+
+    RpAtomic* ClonedAtomic = RpAtomicClone(FirstAtomic);
+    RwFrame* mdlFrame = RwFrameCreate();
+
+    RpClumpDestroy(clump);
+    RpAtomicSetFrame(ClonedAtomic, mdlFrame);
+    ClonedAtomic->renderCallBack = AtomicDefaultRenderCallBack;
+
+    if(atomic) *atomic = ClonedAtomic;
+    if(frame) *frame = mdlFrame;
+
+    return true;
+}
+
+eLoadedGame SAUtils::GetLoadedGame()
+{
+    return m_eLoadedGame;
+}
+
+uintptr_t SAUtils::GetLoadedGameLibAddress()
+{
+    // SA:COOP: a caller adds 2.10's offsets to this (GetLoadedGame says GTASA_2_10). SA:COOP's AML gives "libGTASA.so" as
+    // a 2.10-shaped copy whose places it moves to 2.11.311 when they are hooked or written through AML; the real
+    // libGame.so plus a 2.10 offset would be some other code.
+    return aml->GetLib("libGTASA.so");
+}
+
+// 1.5.1
+uintptr_t* SAUtils::AddTextureDBOfType(const char* name, eTexDBType type, bool registerMe)
+{
+    if(type >= TEXDBTYPES_MAX || !name || !name[0]) return NULL;
+    AdditionalTexDB* pNew = new AdditionalTexDB;
+    strncpy(pNew->szName, name, 32);
+    pNew->bRegister = registerMe;
+    switch(type)
+    {
+        case TEXDBTYPE_ETC: pNew->cacheType = 5; break;
+        case TEXDBTYPE_PVR: pNew->cacheType = 4; break;
+        default: pNew->cacheType = 1; break; // DXT
+    }
+    pNew->nDBPointer = 0;
+    gMoreTexDBs.push_back(pNew);
+
+    if(g_bIsGameStartedAlready)
+    {
+        pNew->nDBPointer = LoadTextureDB(name, false, pNew->cacheType);
+        if(pNew->nDBPointer != 0 && registerMe) RegisterTexDB(pNew->nDBPointer);
+    }
+    return &pNew->nDBPointer;
+}
+
+int SAUtils::GetPoolSize(ePoolType poolType)
+{
+    switch(poolType)
+    {
+        case POOLTYPE_PEDS:
+            return (*ms_pPedPool)->m_nSize;
+        case POOLTYPE_VEHICLES:
+            return (*ms_pVehiclePool)->m_nSize;
+        case POOLTYPE_OBJECTS:
+            return (*ms_pObjectPool)->m_nSize;
+
+        default: return 0;
+    }
+}
+
+int SAUtils::GetPoolMemSize(ePoolType poolType)
+{
+    switch(poolType)
+    {
+        case POOLTYPE_PEDS:
+            return (*ms_pPedPool)->m_nSize * (*ms_pPedPool)->GetObjectSize();
+        case POOLTYPE_VEHICLES:
+            return (*ms_pVehiclePool)->m_nSize * (*ms_pVehiclePool)->GetObjectSize();
+        case POOLTYPE_OBJECTS:
+            return (*ms_pObjectPool)->m_nSize * (*ms_pObjectPool)->GetObjectSize();
+
+        default: return 0;
+    }
+}
+
+int SAUtils::GetPoolIndex(void* entityPtr)
+{
+    if(!entityPtr) return -1;
+    CEntity* ent = (CEntity*)entityPtr;
+    switch(ent->m_nType)
+    {
+        default: return -1;
+
+        case ENTITY_TYPE_PED:     return ((*ms_pPedPool)->IsFromObjectArray((CPed*)ent)) ? (*ms_pPedPool)->GetIndex((CPed*)ent) : -1;
+        case ENTITY_TYPE_OBJECT:  return ((*ms_pObjectPool)->IsFromObjectArray((CObject*)ent)) ? (*ms_pObjectPool)->GetIndex((CObject*)ent) : -1;
+        case ENTITY_TYPE_VEHICLE: return ((*ms_pVehiclePool)->IsFromObjectArray((CVehicle*)ent)) ? (*ms_pVehiclePool)->GetIndex((CVehicle*)ent) : -1;
+    }
+}
+
+void* SAUtils::GetPoolMember(ePoolType poolType, int index)
+{
+    switch(poolType)
+    {
+        case POOLTYPE_PEDS:
+            return (*ms_pPedPool)->GetAt(index);
+        case POOLTYPE_VEHICLES:
+            return (*ms_pVehiclePool)->GetAt(index);
+        case POOLTYPE_OBJECTS:
+            return (*ms_pObjectPool)->GetAt(index);
+
+        default: return NULL;
+    }
+}
+
+// 1.5.2
+bool SAUtils::IsGameInitialised()
+{
+    return g_bIsGameStartedAlready;
+}
+
+void SAUtils::SetPosition(CPhysical* ent, float x, float y, float z, bool resetRotation)
+{
+    ent->Teleport({x, y, z}, resetRotation);
+}
+
+void SAUtils::SetAngle(CPhysical* ent, unsigned char axis, float angle)
+{
+    CMatrix* mat = ent->GetMatrix();
+    if(!mat) return;
+    
+    angle *= 0.01745329251f;
+    if(axis == 0) mat->SetRotateXOnly(angle);
+    else if(axis == 1) mat->SetRotateYOnly(angle);
+    else mat->SetRotateZOnly(angle);
+}
+
+void SAUtils::SetAngle(CPhysical* ent, float x, float y, float z)
+{
+    CMatrix* mat = ent->GetMatrix();
+    if(!mat) return;
+
+    bool bx = false, by = false, bz = false;
+    if(x >= -360 && x < 360.0f)
+    {
+        if(x < 0) x += 360.0f;
+        x *= 0.01745329251f;
+        bx = true;
+    }
+    if(y >= -360 && y < 360.0f)
+    {
+        if(y < 0) y += 360.0f;
+        y *= 0.01745329251f;
+        by = true;
+    }
+    if(z >= -360 && z < 360.0f)
+    {
+        if(z < 0) z += 360.0f;
+        z *= 0.01745329251f;
+        bz = true;
+    }
+
+    if(bx && by && bz) mat->SetRotateOnly(x, y, z);
+    else
+    {
+        if(bx) mat->SetRotateXOnly(x);
+        if(by) mat->SetRotateYOnly(y);
+        if(bz) mat->SetRotateZOnly(z);
+    }
+}
+
+int scmHandle1, scmHandle2;
+void SAUtils::LoadModelId(int modelId)
+{
+    static DEFOPCODE(0247, REQUEST_MODEL, i);
+    static DEFOPCODE(038B, LOAD_ALL_MODELS_NOW, );
+    SAUtils::ScriptCommand(&scm_REQUEST_MODEL, modelId);
+    SAUtils::ScriptCommand(&scm_LOAD_ALL_MODELS_NOW);
+}
+
+void SAUtils::LoadArea(float x, float y)
+{
+    static DEFOPCODE(04E4, REQUEST_COLLISION, ff);
+    SAUtils::ScriptCommand(&scm_REQUEST_COLLISION, x, y);
+}
+
+CPed* SAUtils::CreatePed(int pedType, int modelId, float x, float y, float z, int *ref)
+{
+    static DEFOPCODE(009A, CREATE_CHAR, iifffv);
+    scmHandle1 = 0;
+    SAUtils::ScriptCommand(&scm_CREATE_CHAR, pedType, modelId, x, y, z, &scmHandle1);
+    if(ref) *ref = scmHandle1;
+    return (*ms_pPedPool)->GetAtRef(scmHandle1);
+}
+
+CPed* SAUtils::CreatePed(int pedType, int modelId, CVehicle* vehicle, int seat, int *ref)
+{
+    static DEFOPCODE(0129, CREATE_CHAR_INSIDE_CAR, iiiv);
+    static DEFOPCODE(01C8, CREATE_CHAR_AS_PASSENGER, iiiiv);
+    if((*ms_pVehiclePool)->IsFromObjectArray(vehicle))
+    {
+        int vehicleRef = (*ms_pVehiclePool)->GetRef(vehicle);
+        scmHandle1 = 0;
+        if(seat < 0) SAUtils::ScriptCommand(&scm_CREATE_CHAR_INSIDE_CAR, vehicleRef, pedType, modelId, &scmHandle1);
+        else SAUtils::ScriptCommand(&scm_CREATE_CHAR_AS_PASSENGER, vehicleRef, pedType, modelId, seat, &scmHandle1);
+
+        if(ref) *ref = scmHandle1;
+        return (*ms_pPedPool)->GetAtRef(scmHandle1);
+    }
+    return NULL;
+}
+
+CVehicle* SAUtils::CreateVehicle(int modelId, float x, float y, float z, int *ref)
+{
+    static DEFOPCODE(00A5, CREATE_CAR, ifffv);
+    scmHandle1 = 0;
+    SAUtils::ScriptCommand(&scm_CREATE_CAR, modelId, x, y, z, &scmHandle1);
+    if(ref) *ref = scmHandle1;
+    return (*ms_pVehiclePool)->GetAtRef(scmHandle1);
+}
+
+CObject* SAUtils::CreateObject(int modelId, float x, float y, float z, int *ref)
+{
+    static DEFOPCODE(0107, CREATE_OBJECT, ifffv);
+    scmHandle1 = 0;
+    SAUtils::ScriptCommand(&scm_CREATE_OBJECT, modelId, x, y, z, &scmHandle1);
+    if(ref) *ref = scmHandle1;
+    return (*ms_pObjectPool)->GetAtRef(scmHandle1);
+}
+
+void SAUtils::MarkEntityAsNotNeeded(CEntity* ent)
+{
+    static DEFOPCODE(01C2, MARK_CHAR_AS_NO_LONGER_NEEDED, i);
+    static DEFOPCODE(01C3, MARK_CAR_AS_NO_LONGER_NEEDED, i);
+    static DEFOPCODE(01C4, MARK_OBJECT_AS_NO_LONGER_NEEDED, i);
+    switch(ent->m_nType)
+    {
+        default: return;
+
+        case ENTITY_TYPE_PED:
+            if((*ms_pPedPool)->IsObjectValid((CPed*)ent)) SAUtils::ScriptCommand(&scm_MARK_CHAR_AS_NO_LONGER_NEEDED, (*ms_pPedPool)->GetRef((CPed*)ent));
+            return;
+        case ENTITY_TYPE_OBJECT:
+            if((*ms_pObjectPool)->IsObjectValid((CObject*)ent)) SAUtils::ScriptCommand(&scm_MARK_OBJECT_AS_NO_LONGER_NEEDED, (*ms_pObjectPool)->GetRef((CObject*)ent));
+            return;
+        case ENTITY_TYPE_VEHICLE:
+            if((*ms_pVehiclePool)->IsObjectValid((CVehicle*)ent)) SAUtils::ScriptCommand(&scm_MARK_CAR_AS_NO_LONGER_NEEDED, (*ms_pVehiclePool)->GetRef((CVehicle*)ent));
+            return;
+    }
+}
+
+void SAUtils::MarkModelAsNotNeeded(int modelId)
+{
+    static DEFOPCODE(0249, MARK_MODEL_AS_NO_LONGER_NEEDED, i);
+    SAUtils::ScriptCommand(&scm_MARK_MODEL_AS_NO_LONGER_NEEDED, modelId);
+}
+
+void SAUtils::PutPedInVehicle(CPed* ped, CVehicle* vehicle, int seat)
+{
+    static DEFOPCODE(072A, TASK_WARP_CHAR_INTO_CAR_AS_DRIVER, ii);
+    static DEFOPCODE(0430, WARP_CHAR_INTO_CAR_AS_PASSENGER, iii);
+    if(!(*ms_pPedPool)->IsObjectValid(ped) ||
+       !(*ms_pVehiclePool)->IsObjectValid(vehicle)) return;
+
+    int pedRef = (*ms_pPedPool)->GetRef(ped), vehicleRef = (*ms_pVehiclePool)->GetRef(vehicle);
+
+    if(seat < 0) SAUtils::ScriptCommand(&scm_TASK_WARP_CHAR_INTO_CAR_AS_DRIVER, pedRef, vehicleRef);
+    else SAUtils::ScriptCommand(&scm_WARP_CHAR_INTO_CAR_AS_PASSENGER, pedRef, vehicleRef, seat);
+}
+
+static SAUtils sautilsLocal;
+ISAUtils* sautils = &sautilsLocal;

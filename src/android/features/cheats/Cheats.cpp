@@ -6,6 +6,7 @@
 #include "common/api/protocol/Protocol.h"
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
+#include "features/cheats/MapTeleport.h"
 #include "shared/game/Game.h"
 #include "shared/game/Gxt.h"
 #include "shared/game/Script.h"
@@ -93,7 +94,8 @@ int Completes(char key) {
 
 bool Banned() {
     auto& s = net::Net();
-    return s.Online() && !s.IsHost() && !s.PartnerCheats();  // the host turned its partners' cheat codes off
+    // the host turned cheat codes off, its own too since 0.3.6 (the PC's #185); the host's world cheats still come (Handle)
+    return s.Online() && !s.PartnerCheats();
 }
 
 // a world cheat just applied here, to the others
@@ -166,7 +168,9 @@ bool On(int here) { return g_active && here >= 0 && here < kCheats && g_active[h
 
 std::string Blocked() {
     if (!g_active || !g_functions) return TR("В этой игре чит-коды недоступны.", "Cheats are not available in this game.");
-    if (Banned()) return TR("Хост запретил напарникам чит-коды.", "The host turned cheat codes off for partners.");
+    if (Banned())
+        return net::Net().IsHost() ? TR("Чит-коды запрещены всем, и вам тоже.", "Cheat codes are off for everyone, you too.")
+                                   : TR("Хост запретил чит-коды.", "The host turned cheat codes off.");
     if (g_cutscene && *g_cutscene) return TR("Во время катсцены чит-коды не работают.", "Cheats do not work during a cutscene.");
     return {};
 }
@@ -190,9 +194,13 @@ static void Spawn(int model) {
     g_spawned = v ? Spawned::PUT : Spawned::FAILED;
     if (!v) return;
     for (int k = 0; k < 4; ++k) Field<uint8_t>(v, 0x574 + k) = g_spawnColour[k] < 128 ? g_spawnColour[k] : 0;
+    CountCheat();
+    LOGI("Vehicle %d put down from the cheats' list", model);
+}
+
+void CountCheat() {
     if (IncrementStat) IncrementStat(STAT_TIMES_CHEATED, 1.0f);
     if (g_cheated) *g_cheated = 1;
-    LOGI("Vehicle %d put down from the cheats' list", model);
 }
 
 void SpawnVehicle(int model, const uint8_t colour[4]) {
@@ -207,6 +215,7 @@ Spawned LastSpawn(int& model) {
 }
 
 void Update() {
+    UpdateMapTeleport();
     if (int model = std::exchange(g_spawnAsked, -1); model >= 0) Spawn(model);
     int here = g_asked;
     g_asked = -1;

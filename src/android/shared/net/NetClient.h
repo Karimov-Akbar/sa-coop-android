@@ -43,6 +43,10 @@ public:
     // the last connect by an invite code could not reach its channel (ntfy.sh): the host never heard of us
     bool SignalFailed() const;
     bool ViaCode() const;  // the last connection went by an invite code
+    // the last join by code: the host said our probes came, and none of its answers came here
+    bool HeardByHost() const;
+    bool ZtTried() const;  // and the way through ZeroTier was tried too (the host has a node)
+    uint32_t ByeData() const { return m_byeData.load(); }  // the data of the server's disconnect (proto::kByeServerStops)
     bool NearbyMissing() const;  // the last one looked for a server nearby and found none
 
 private:
@@ -55,6 +59,7 @@ private:
     std::atomic<bool> m_disconnectEvent{false};
     std::atomic<bool> m_connectEvent{false};
     std::atomic<uint64_t> m_bytesIn{0}, m_bytesOut{0};
+    std::atomic<uint32_t> m_byeData{0};
     localnet::Wifi m_wifi;  // the Wi-Fi network for a server in it (looked for in Start, on the game's thread: Java)
 
     std::mutex m_outMutex;

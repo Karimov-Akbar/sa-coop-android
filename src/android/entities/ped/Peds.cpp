@@ -148,6 +148,14 @@ bool InCar(void* ped) { return (Field<uint8_t>(ped, kFlags1) & 1) && Field<void*
 int8_t AreaOf(void* ped) {
     if (int8_t area = game::TrueArea(ped)) return area;
     CVector p = PosOf(ped);
+    // A script that shows an interior by SET_AREA_VISIBLE alone leaves its people in area 0 as it leaves our CJ (HEIST2's
+    // dam hall, at street level): near us they are in the interior we tell the others (PlayerArea). Counted as outside,
+    // the dam's guards never went to the partner moved into the hall (the PC's, 07.12).
+    if (void* me = FindPlayerPed(-1); me && Field<int8_t>(me, kArea) == 0)
+        if (int8_t shown = game::PlayerArea(me); shown != 0) {
+            CVector m = PosOf(me);
+            if (std::hypot(p.x - m.x, p.y - m.y, p.z - m.z) < 150.0f) return shown;
+        }
     return p.z < 500.0f ? 0 : players::InteriorNear(p.x, p.y, p.z, 80.0f);
 }
 uint8_t Byte(float v) { return v <= 0.0f ? 0 : v < 1.0f ? 1 : v > 255.0f ? 255 : (uint8_t)v; }
@@ -1158,7 +1166,7 @@ void ScanOwned() {
             int8_t area;
             int mode;
             if (id != MyId() && players::WantedOf(id) > 1 && !players::Dead(id) && players::StateOf(id, x, y, z, area, mode) &&
-                area == Field<int8_t>(me, kArea))
+                area == game::PlayerArea(me))
                 chasedBy = id, chasedAt = {x, y, z};
         }
     std::vector<uint16_t> gone;
@@ -1855,7 +1863,7 @@ void HandleDamage(uint8_t from, Reader& r) {
         victim = me;
         hitter = mirrorOf(id);
     } else if (kind == TARGET_VEHICLE) {
-        vehicles::ApplyHit(from, id, weapon, damage, at.x, at.y, at.z);
+        vehicles::ApplyHit(from, id, weapon, damage, at.x, at.y, at.z, piece);
         return;
     }
     if (!victim) return;

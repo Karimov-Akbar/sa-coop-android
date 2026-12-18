@@ -117,6 +117,14 @@ int8_t TrueArea(const void* e) {
     return Field<int8_t>(e, 0x4B);  // CEntity::m_nAreaCode
 }
 
+int8_t PlayerArea(const void* me) {
+    static auto* shown = (const int32_t*)Addr("_ZN5CGame8currAreaE");
+    static auto* cutscene = (const bool*)Addr("_ZN12CCutsceneMgr10ms_runningE");
+    int8_t own = me ? Field<int8_t>(me, 0x4B) : 0;  // CEntity::m_nAreaCode
+    if (own != 0 || !shown || *shown <= 0 || *shown > 127 || (cutscene && *cutscene)) return own;
+    return (int8_t)*shown;
+}
+
 bool Hook(const char* symbol, void* hook, void** original) {
     int n = elf::Interpose(g_lib, symbol, hook, original);
     if (!n) LOGE("could not hook %s: nothing in the game calls it through a slot", symbol);

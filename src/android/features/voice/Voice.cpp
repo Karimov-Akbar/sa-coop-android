@@ -304,6 +304,15 @@ void SetTalking(bool on) {
     LOGI("Voice: microphone on");
 }
 
+// Over full scale a voice made louder bends softly into it instead of being cut (a cut flat top crackles): straight up to
+// 24000, then along tanh to 32767
+float Limit(float x) {
+    constexpr float kKnee = 24000.0f, kRoom = 32767.0f - kKnee;
+    float a = std::fabs(x);
+    if (a <= kKnee) return x;
+    return std::copysign(kKnee + kRoom * std::tanh((a - kKnee) / kRoom), x);
+}
+
 // [voice] proximity, the PC's: 1 full volume up to 15 m, then down to a radio-like floor at 80 m (co-op partners keep
 // talking); 2 (#155) down to nothing at 60 m, nothing from another interior or from a player not placed yet; 0 one volume
 float Proximity(uint8_t id) {
@@ -317,7 +326,7 @@ float Proximity(uint8_t id) {
     if (!players::StateOf(id, x, y, z, area, how)) return mode == 2 ? 0.0f : 1.0f;
     const CVector& q = *(CVector*)(b + 0x30);
     float d = std::sqrt((x - q.x) * (x - q.x) + (y - q.y) * (y - q.y) + (z - q.z) * (z - q.z));
-    if (mode == 2) return area != Field<int8_t>(me, 0x4B) ? 0.0f : std::clamp(1.0f - (d - 15.0f) / 45.0f, 0.0f, 1.0f);
+    if (mode == 2) return area != game::PlayerArea(me) ? 0.0f : std::clamp(1.0f - (d - 15.0f) / 45.0f, 0.0f, 1.0f);
     return std::clamp(1.0f - (d - 15.0f) / 65.0f, 0.35f, 1.0f);
 }
 
@@ -329,10 +338,12 @@ void Handle(uint8_t from, Reader& r) {
     Heard& h = g_heard[from];
     if (h.any && (int16_t)(seq - h.seq) <= 0) return;  // late or twice
     h.seq = seq, h.any = true, h.lastMs = NowMs();
-    if (!Cfg().voiceEnabled || !StartPlayback()) return;
-    float vol = Cfg().voiceVolume * Proximity(from);
+    float own = Muted(from) ? 0.0f : Volume(from) / 100.0f;
+    if (!Cfg().voiceEnabled || own <= 0.0f || !StartPlayback()) return;  // a player not heard is not played at all
+    float vol = Cfg().voiceVolume * Proximity(from) * own;
     Frame f;
-    for (int k = 0; k < kFrame; ++k) f[k] = (int16_t)std::clamp(pcm[k] * vol, -32768.0f, 32767.0f);
+    for (int k = 0; k < kFrame; ++k)  // as before up to full volume, bent softly only when made louder
+        f[k] = (int16_t)(vol > 1.0f ? Limit(pcm[k] * vol) : std::clamp(pcm[k] * vol, -32768.0f, 32767.0f));
     std::lock_guard<std::mutex> lock(g_mx);
     Stream& s = g_in[from];
     s.queue.push_back(f);
@@ -379,7 +390,7 @@ void Draw() {
     // who is heard now, wherever they are, on the left as the PC shows them (the name tag needs them in sight)
     float H = ui::ScreenH(), y = H * 0.62f, small = 0.028f;
     for (auto& [id, heard] : g_heard)
-        if (Speaking(id)) {
+        if (Speaking(id) && !Muted(id) && Volume(id) > 0) {
             float x = H * 0.022f;
             x += ui::TalkMark(x, y, small, 0xFFFFDC50);
             ui::Text(x, y, net::Net().PeerName(id), small, 0xFFFFFFFF);
@@ -393,6 +404,32 @@ bool Speaking(uint8_t id) {
 }
 
 bool Transmitting() { return g_talking; }
+
+int Volume(uint8_t id) {
+    auto it = Cfg().voiceVolumes.find(net::Net().PeerName(id));
+    return it != Cfg().voiceVolumes.end() ? it->second : 100;
+}
+
+bool Muted(uint8_t id) { return Cfg().voiceMuted.count(net::Net().PeerName(id)) != 0; }
+
+void SetVolume(uint8_t id, int percent) {
+    std::string name = net::Net().PeerName(id);
+    percent = std::clamp(percent, 0, 200);
+    if (percent == 100) Cfg().voiceVolumes.erase(name);
+    else Cfg().voiceVolumes[name] = percent;
+}
+
+void SetMuted(uint8_t id, bool muted) {
+    std::string name = net::Net().PeerName(id);
+    if (muted) Cfg().voiceMuted.insert(name);
+    else Cfg().voiceMuted.erase(name);
+    SaveVolumes();
+}
+
+void SaveVolumes() {
+    Cfg().Save();
+    LOGI("Voice: the players' volumes saved (%zu set, %zu muted)", Cfg().voiceVolumes.size(), Cfg().voiceMuted.size());
+}
 
 bool Touch(int type, int id, int x, int y) {
     if (!net::Net().Online() || !Cfg().voiceEnabled) return false;

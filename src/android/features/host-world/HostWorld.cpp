@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -12,8 +14,12 @@
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
 #include "entities/player/Players.h"
+#include "features/host-world/StoryTable.h"
+#include "features/host-world/StoryThreads.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
+#include "shared/game/Overlay.h"
+#include "shared/game/Radar.h"
 #include "shared/game/Script.h"
 #include "shared/game/Streaming.h"
 #include "shared/game/VarMap.h"
@@ -26,6 +32,7 @@ namespace coop::hostworld {
 std::function<void()> onAsk;
 void (*onWritten)() = nullptr;
 bool (*hostSceneHere)() = nullptr;
+bool (*waitsForPartners)() = nullptr;
 
 namespace {
 
@@ -57,6 +64,7 @@ int32_t& At(uint32_t off) { return *(int32_t*)(g_space + off); }
 // The second block of a PC save (CGenericGameStorage: blocks after "BLOCK", the scripts' second): u32 the size of the
 // variables' space (main.scm's to its second segment), then that space as the scripts have it
 std::string g_hostKey;  // the host's last mission's GXT key in its save (CStats::LastMissionPassedName)
+std::set<std::string> g_hostThreads;  // the scripts its world runs, from its save (none of a phone host's)
 
 // a PC save's 17th block is the stats', the key after their floats, ints and kills by ped type (CStats::Save: 0x148, 0x37C
 // and 0x80 bytes): the PC's TitleInSave. Letters, digits and _ alone, as a GXT key.
@@ -74,6 +82,62 @@ std::string KeyInSave(const std::vector<uint8_t>& save) {
     for (char c : name)
         if (!isalnum((unsigned char)c) && c != '_') return "";
     return name;
+}
+
+// The host's map as its story left it (#190, 09.12: a phone partner of a PC host got 4 stars out of Los Santos, outside
+// the host's missions the host's rules never come, and saw no shop of the cities the host had been to): the cities it
+// opened (STAT_CITY_UNLOCKED, which CGameLogic::SetPlayerWantedLevelForForbiddenTerritories reads; in the stats' block,
+// after their floats, at (id - 120) * 4 of their ints) and the zones it explored (CTheZones::Save ends its block with
+// ZonesVisited, 100 bools, and ZonesRevealed: a short-range blip shows on the map only in a visited zone,
+// CRadar::HasThisBlipBeenRevealed of 2.11.311 as the PC's). Checked on PC saves: the bools and their count.
+int g_hostCity = -1;               // -1: none known
+std::vector<uint8_t> g_hostZones;  // 100 or none
+
+// the n-th "BLOCK" of a save (0 its start), npos when it has fewer
+size_t BlockTag(const std::vector<uint8_t>& save, int n) {
+    static const char kTag[] = "BLOCK";
+    size_t at = 0;
+    for (int block = 0; block <= n; ++block) {
+        auto it = std::search(save.begin() + (long)(block ? at + 5 : 0), save.end(), kTag, kTag + 5);
+        if (it == save.end()) return std::string::npos;
+        at = (size_t)(it - save.begin());
+    }
+    return at;
+}
+
+void TakeMap(const std::vector<uint8_t>& save) {
+    g_hostCity = -1;
+    g_hostZones.clear();
+    size_t stats = BlockTag(save, 16), gangs = BlockTag(save, 11);  // CGenericGameStorage: ZONES is block 10, STATS 16
+    if (stats != std::string::npos && stats + 5 + 0x148 + 0x37C <= save.size()) {
+        int32_t city;
+        memcpy(&city, save.data() + stats + 5 + 0x148 + (181 - 120) * 4, 4);
+        if (city >= 0 && city <= 4) g_hostCity = city;
+    }
+    if (gangs != std::string::npos && gangs >= 5 + 104) {
+        const uint8_t* zones = save.data() + gangs - 104;
+        if (std::all_of(zones, zones + 100, [](uint8_t b) { return b <= 1; })) g_hostZones.assign(zones, zones + 100);
+    }
+}
+
+// Under the host's values: its cities and its explored zones are ours for the session. Kept places (game::overlay) go into
+// our own saves as ours and come back at the session's end; a zone of the host's we enter meanwhile is unexplored for us
+// again then (the place is the host's while it lasts).
+void PutHostMap() {
+    static auto* ints = (uint8_t*)game::Addr("_ZN6CStats12StatTypesIntE");
+    static auto* visited = (uint8_t*)game::Addr("_ZN9CTheZones12ZonesVisitedE");
+    int ours = -1;
+    if (g_hostCity >= 0 && ints) game::Cmd(0x0652).I(181).Out(&ours).Run();  // GET_INT_STAT STAT_CITY_UNLOCKED
+    if (ours >= 0 && g_hostCity > ours) {
+        game::overlay::Keep(ints + (181 - 120) * 4, 4);
+        game::Cmd(0x0629).I(181).I(g_hostCity).Run();  // SET_INT_STAT
+        LOGI("The host's world: city level %d (ours %d)", g_hostCity, ours);
+    }
+    int shown = 0;
+    if (visited && g_hostZones.size() == 100)
+        for (int i = 0; i < 100; ++i)
+            if (g_hostZones[i] && !visited[i]) game::overlay::Keep(visited + i, 1), visited[i] = 1, ++shown;
+    if (shown) LOGI("The host's world: %d zones it explored shown on our map", shown);
 }
 
 bool TakeWorld(const std::vector<uint8_t>& save) {
@@ -94,7 +158,9 @@ bool TakeWorld(const std::vector<uint8_t>& save) {
         return false;
     }
     g_host.assign(save.begin() + at + 4, save.begin() + at + 4 + size);
+    g_hostThreads = story::NamesIn(save, at);
     if (std::string key = KeyInSave(save); !key.empty()) g_hostKey = key;
+    TakeMap(save);
     return true;
 }
 
@@ -136,6 +202,7 @@ void Apply() {
     for (void* s = active ? *active : nullptr; s; s = *(void**)s) held += HoldOwnStory(s);
     LOGI("The host's world: %d of %zu story variables taken on, %d threads of our own story stand still", changed,
          kVarMapCount, held);
+    if (!g_host.empty()) PutHostMap();
     if (onWritten) onWritten();
     if (!g_told) {
         g_told = true;
@@ -145,10 +212,15 @@ void Apply() {
     }
 }
 
-// CTheScripts::Save (the scripts' block of any save, the pause's too): our own values in it but in a co-op save
+// CTheScripts::Save (the scripts' block of any save, the pause's too): our own values in it but in a co-op save, which
+// gets the host's values and the story's threads of its world
 void (*o_save)() = nullptr;
 void HookSave() {
-    if (g_own.empty() || CoopSave()) return o_save();
+    if (g_own.empty()) return o_save();
+    if (CoopSave()) {
+        story::ForSave hosts(g_hostThreads);
+        return o_save();
+    }
     std::map<uint16_t, int32_t> host;
     for (auto& [off, v] : g_own) host[off] = At(off), At(off) = v;
     o_save();
@@ -157,8 +229,10 @@ void HookSave() {
 
 // CTheScripts::Load: a save of ours loaded during the session; its values are our own now, the host's go on them again
 void (*o_load)() = nullptr;
+bool g_loaded = false;  // a save came in, its world is not looked at yet
 void HookLoad() {
     o_load();
+    g_loaded = true;
     g_own.clear();
     if (onWritten) onWritten();
     if (!g_host.empty() || !g_phoneHost.empty()) g_fresh = true;
@@ -281,6 +355,9 @@ void HandleHostVars(uint8_t from, Reader& r) {
     }
     g_phoneHost = std::move(values);
     g_host.clear();  // a PC save's block is no world of this host
+    g_hostThreads.clear();
+    g_hostCity = -1;
+    g_hostZones.clear();
     g_fresh = true;
     LOGI("The phone host's story came (%u values)", n);
 }
@@ -413,6 +490,64 @@ bool HoldOwnStory(void* script) {
     return false;
 }
 
+// A story's start point we stand in, in a game of our own or as the host, and no mission begins (video 08.12: a partner
+// who had left the host stood in the start point of the host's next mission and nothing happened; a phone host's on 12.12:
+// a co-op save's start points had no script behind them till StoryThreads). Said once a point, for the log: the point's
+// kind, our story's threads that live, $ONMISSION and the game's own conditions of CPlayerPed::CanPlayerStartMission (REA
+// 0x5B68E8: CGameLogic::GameState 0, no split-screen game, the ped in control or its state 50, no task in the primary
+// slots 0 and 2, the default one none or 0x2C5, no attack task, alive, no event 32).
+void NoteStillAtStartPoint() {
+    static uint64_t checkMs = 0, inSince = 0;
+    static int saidAt = -1;
+    uint64_t now = NowMs();
+    if (now - checkMs < 1000 || !g_space || !g_missionFlag) return;
+    checkMs = now;
+    void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
+    auto* m = me ? game::Field<uint8_t*>(me, 0x18) : nullptr;
+    if (!m) return;
+    const game::CVector& p = *(game::CVector*)(m + 0x30);
+    int at = -1;
+    for (int i = 0; i < game::radar::kTraces && at < 0; ++i) {
+        const uint8_t* t = game::radar::At(i);
+        if (!game::radar::InUse(t) || game::radar::Type(t) != game::radar::TYPE_CONTACT) continue;
+        const auto& q = game::Field<game::CVector>(t, game::radar::POS);
+        if (std::hypot(q.x - p.x, q.y - p.y) < 2.0f && std::fabs(q.z - p.z) < 3.0f) at = i;
+    }
+    if (at < 0 || OnOwnMission() || (waitsForPartners && waitsForPartners())) {
+        inSince = 0;
+        if (at < 0) saidAt = -1;
+        return;
+    }
+    if (!inSince) inSince = now;
+    if (now - inSince < 3000 || at == saidAt) return;
+    saidAt = at;
+    const uint8_t* t = game::radar::At(at);
+    bool coop = game::radar::IsCoopContact(t);
+    std::string threads;
+    static void* const* active = (void* const*)game::Addr("_ZN11CTheScripts14pActiveScriptsE");
+    for (void* s = active ? *active : nullptr; s; s = *(void**)s)
+        for (const char* n : kOwnStory)
+            if (!strncmp((const char*)s + 0x10, n, 8)) threads += std::string(threads.empty() ? "" : " ") + n;
+    static auto canStart = game::Fn<bool (*)(void*)>("_ZN10CPlayerPed21CanPlayerStartMissionEv");
+    static auto coopGame = game::Fn<bool (*)()>("_ZN10CGameLogic17IsCoopGameGoingOnEv");
+    static auto* state = (const uint8_t*)game::Addr("_ZN10CGameLogic9GameStateE");
+    auto* intel = game::Field<uint8_t*>(me, 0x538);
+    auto type = [](void* task) { return task ? ((int (*)(void*))(*(void***)task)[5])(task) : 0; };
+    LOGI("Standing in a start point (%s) at %.0f,%.0f, no mission: $ONMISSION %d, may start %d (game state %d, split screen %d, "
+         "ped state %d, tasks %d %d %d, attack %d), our story's threads: %s",
+         coop ? "the host's, kept by a co-op save" : "ours", p.x, p.y, At((uint32_t)*g_missionFlag), canStart ? (int)canStart(me) : -1,
+         state ? *state : -1, coopGame ? (int)coopGame() : -1, game::Field<int32_t>(me, 0x54C),
+         intel ? type(game::Field<void*>(intel, 0x08)) : -1, intel ? type(game::Field<void*>(intel, 0x18)) : -1,
+         intel ? type(game::Field<void*>(intel, 0x20)) : -1, intel ? type(game::Field<void*>(intel, 0x30)) : -1,
+         threads.empty() ? "none" : threads.c_str());
+    // such a point stays only while no point of our story stands there (mission-blips' TidyCoopContacts): no script of
+    // ours starts anything by it, and the player should know why
+    if (coop)
+        chat::Add(TR("Это точка миссии хоста из кооп-сохранения. Без хоста она не работает.",
+                     "This is a start point of the host's mission from a co-op save. Without the host it does not work."),
+                  0xFFC8C8C8);
+}
+
 }  // namespace
 
 void Install() {
@@ -438,6 +573,12 @@ void Install() {
 
 void Update() {
     auto& session = net::Net();
+    // a save loaded: a co-op one's start points and threads become our story's, before a host's values go on it
+    if (g_space && g_loaded && g_own.empty() && FindPlayerPed(-1)) {
+        g_loaded = false;
+        story::TakeOver();
+    }
+    if (!session.Online() || session.IsHost()) NoteStillAtStartPoint();
     if (!g_space || !session.Online() || session.IsHost() || !FindPlayerPed(-1)) return;
     if (!g_asked || (g_askAtMs && NowMs() >= g_askAtMs)) {
         g_asked = true, g_askAtMs = 0;
@@ -501,6 +642,7 @@ void Clear() {
     Restore();
     if (onWritten) onWritten();
     g_host.clear();
+    g_hostThreads.clear();
     g_phoneHost.clear();
     g_fresh = g_told = g_asked = false;
     g_askAtMs = 0;
@@ -508,6 +650,8 @@ void Clear() {
     g_hostSave = g_loadChecked = 0;
     g_givingBack.clear();
     g_hostKey.clear();
+    g_hostCity = -1;
+    g_hostZones.clear();
 }
 
 }  // namespace coop::hostworld

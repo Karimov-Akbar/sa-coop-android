@@ -14,6 +14,7 @@
 #include "common/lib/util/Util.h"
 #include "entities/ped/Peds.h"
 #include "entities/player/Players.h"
+#include "entities/vehicle/Vehicles.h"
 #include "shared/game/Clothes.h"
 #include "shared/game/Game.h"
 #include "shared/game/Overlay.h"
@@ -72,7 +73,7 @@ bool NearHost(float range) {
     void* me = FindPlayerPed(-1);
     int h = players::HandleOf(net::Net().HostId());
     void* host = h >= 0 ? GetPed(h) : nullptr;
-    if (!me || !host || Field<int8_t>(me, 0x4B) != Field<int8_t>(host, 0x4B)) return false;
+    if (!me || !host || game::PlayerArea(me) != Field<int8_t>(host, 0x4B)) return false;
     CVector a = PosOf(me), b = PosOf(host);
     return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)) < range;
 }
@@ -203,6 +204,7 @@ void HandlePolicy(uint8_t from, Reader& r) {
     float peds = r.F32(), cars = r.F32();
     uint8_t stars = r.U8();
     uint8_t noMilitary = r.U8() ? 1 : 0;
+    bool cityOnly = r.Ok() && r.Remaining() >= 1 && r.U8() != 0;  // a phone host outside its mission (10.12, #190)
     if (!r.Ok() || from != net::Net().HostId() || net::Net().IsHost() || !FindPlayerPed(-1) || max > 6 || !(mult >= 0.0f && mult <= 10.0f) ||
         !(peds >= 0.0f && peds <= 10.0f) || !(cars >= 0.0f && cars <= 10.0f))
         return;
@@ -218,6 +220,7 @@ void HandlePolicy(uint8_t from, Reader& r) {
         Cmd(0x0629).I(181).I(city).Run();  // SET_INT_STAT
         LOGI("The host's story opened city level %u (ours %d)", city, ours);
     }
+    if (cityOnly) return;  // its free roam's rules are no mission's: ours stand
     g_host = {max, (uint8_t)(backOff & 5), mult, peds, cars, noMilitary};
     g_hostRules = true;
     if (g_applied) Apply(g_host);
@@ -365,10 +368,32 @@ bool HookCanStart(void* player) {
 
 }  // namespace
 
+// 3.5 m at the right of the host's car, bike or quad, on the ground there (CVehicle's type 0x738: 0 a car, 1 a monster
+// truck, 2 a quad, 9 a bike, 10 a BMX); none by one in the air or on the water
+bool BesideHostsRide(uint8_t host, game::CVector& pos, float& heading) {
+    static auto groundZ = game::Fn<float (*)(float, float, float, bool*, void**)>("_ZN6CWorld21FindGroundZFor3DCoordEfffPbPP7CEntity");
+    void* v = vehicles::VehicleOf(players::RideOf(host));
+    auto* m = v ? game::Field<uint8_t*>(v, 0x18) : nullptr;
+    int type = v ? game::Field<int32_t>(v, 0x738) : -1;
+    if (!m || !groundZ || (type > 2 && type != 9 && type != 10)) return false;
+    const auto& right = *(const game::CVector*)m;
+    const auto& forward = *(const game::CVector*)(m + 0x10);
+    const auto& at = *(const game::CVector*)(m + 0x30);
+    game::CVector q{at.x + right.x * 3.5f, at.y + right.y * 3.5f, at.z};
+    bool found = false;
+    float z = groundZ(q.x, q.y, q.z + 2.0f, &found, nullptr);
+    if (!found || std::fabs(z - q.z) > 3.0f) return false;  // no ground beside it here: the hospital, as before
+    pos = {q.x, q.y, z + 1.0f};
+    heading = std::atan2(-forward.x, forward.y) * 57.29578f;
+    return true;
+}
+
 // The PC's HookRestorePlayer (CGameLogic::RestorePlayerStuffDuringResurrection: the player, the place, the heading in
 // degrees):
 //  * killed or busted in the host's mission (its enemies go for every player): back by the host, not at a hospital across
-//    the map while the mission goes on; only one who died within 300 m of the host on foot outside;
+//    the map while the mission goes on; only one who died within 300 m of the host outside, on foot at its right, or
+//    beside its car, bike or quad on the ground (the PC's #178, 13.12: riding with the host or after it the partner came
+//    back at the hospital, only a host on foot counted);
 //  * two players come back at the same hospital or police door, one inside the other: ours 1.5 m to the right when
 //    another player's copy stands there;
 //  * a katana's forced kill takes the head off (CPed::RemoveBodyPart: 0x8000 of the flags at 0x584, the part at 0x930)
@@ -383,12 +408,18 @@ void H_restore(void* player, game::CVector pos, float heading) {
         int mode = -1;
         auto* m = game::Field<uint8_t*>(player, 0x18);
         game::CVector at = m ? *(game::CVector*)(m + 0x30) : pos;
-        if (players::StateOf(s.HostId(), x, y, z, area, mode) && mode == 0 && area == 0 && !players::Dead(s.HostId()) &&
+        if (players::StateOf(s.HostId(), x, y, z, area, mode) && area == 0 && !players::Dead(s.HostId()) &&
             std::hypot(at.x - x, at.y - y) < 300.0f) {
             float h = players::RotationOf(s.HostId());
-            pos = {x + std::cos(h) * 2.0f, y + std::sin(h) * 2.0f, z};  // at its right
-            heading = h * 57.29578f;
-            LOGI("Respawn by the host: its mission goes on");
+            if (mode == 0) {
+                pos = {x + std::cos(h) * 2.0f, y + std::sin(h) * 2.0f, z};  // at its right
+                // a diving host: at the surface over it (the respawn puts the body's middle 1 m over pos: CPed::Teleport)
+                if (float mid = pos.z + 1.0f; players::UpToSurface(s.HostId(), pos.x, pos.y, mid)) pos.z = mid - 1.0f;
+                heading = h * 57.29578f;
+                LOGI("Respawn by the host: its mission goes on");
+            } else if (BesideHostsRide(s.HostId(), pos, heading)) {
+                LOGI("Respawn by the host, beside its vehicle: its mission goes on");
+            }
         }
     }
     if (player && player == me && s.Online())
@@ -488,7 +519,7 @@ void FollowHost() {
     float d = Dist(hpos, mpos);
     bool hostJetpack = players::Jetpack(s.HostId());
     if (!hostJetpack) g_jetpackGiven = false;
-    if (hostJetpack && !g_jetpackGiven && !HasJetpack(me) && d < 150.0f && game::Field<int8_t>(me, 0x4B) == game::Field<int8_t>(hp, 0x4B)) {
+    if (hostJetpack && !g_jetpackGiven && !HasJetpack(me) && d < 150.0f && game::PlayerArea(me) == game::Field<int8_t>(hp, 0x4B)) {
         g_followAt = NowMs();
         if (!game::ModelReady(370)) return;  // the jetpack's model, in a frame or two
         g_jetpackGiven = true;

@@ -407,7 +407,7 @@ void RangeJoined(void* me) {
     float x, y, z;
     int8_t area;
     int mode;
-    bool there = players::StateOf(owner, x, y, z, area, mode) && area && Field<int8_t>(me, kArea) == area;
+    bool there = players::StateOf(owner, x, y, z, area, mode) && area && game::PlayerArea(me) == area;
     int gun = there ? players::WeaponOf(owner) : 0;
     if (!there) RangeGun(me, 0);
     else if (gun == 22 || gun == 25 || gun == 28 || gun == 30) RangeGun(me, gun);

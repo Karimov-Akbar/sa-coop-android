@@ -53,6 +53,6 @@ void Ridden(uint16_t netId);  // another player's state says it rides in it: its
 // here, their net ids for their owners (G_VEH_CLEAR)
 std::vector<uint16_t> ClearMirrors(const game::CVector& at, float radius);
 // Another player's hit on a car of ours, seen by its game (G_DAMAGE TARGET_VEHICLE): applied as this game's damage
-void ApplyHit(uint8_t from, uint16_t netId, int weapon, float damage, float x, float y, float z);
+void ApplyHit(uint8_t from, uint16_t netId, int weapon, float damage, float x, float y, float z, int piece);
 
 }  // namespace coop::vehicles

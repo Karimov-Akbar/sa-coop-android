@@ -18,5 +18,13 @@ void Clear();   // the session ended: the microphone off, the streams gone
 void OnPeerLeave(uint8_t id);
 bool Speaking(uint8_t id);  // a frame of that player's voice came in the last moment
 bool Transmitting();        // our microphone is on
+// That player's voice here alone, by its nickname ([voice] volumes and muted, the PC's): its volume in percent of the
+// others' (0-200, kept while it is muted), not heard at all while muted. The setters change what plays at once; Save
+// writes coop.ini (a slider calls it once its finger lifts)
+int Volume(uint8_t id);
+bool Muted(uint8_t id);
+void SetVolume(uint8_t id, int percent);
+void SetMuted(uint8_t id, bool muted);
+void SaveVolumes();
 
 }  // namespace coop::voice

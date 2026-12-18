@@ -1,6 +1,9 @@
 #include "app/patches/Patches.h"
+#include "app/patches/IdleWait.h"
+#include "app/patches/ScriptGuard.h"
 
 #include <dlfcn.h>
+#include <sys/system_properties.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -9,6 +12,7 @@
 #include <string>
 
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "common/lib/log/Log.h"
@@ -17,6 +21,7 @@
 #include "entities/player/CopyPed.h"
 #include "entities/vehicle/Vehicles.h"
 #include "shared/config/Config.h"
+#include "shared/game/DxtBlock.h"
 #include "shared/game/Game.h"
 #include "shared/game/Script.h"
 #include "shared/net/Session.h"
@@ -53,6 +58,37 @@ void (*o_fixHands)(void*, void*) = nullptr;
 void H_fixHands(void* bike, void* rider) {
     if (net::Net().Online() && rider && Field<void*>(bike, 0x5A0) != rider) return;
     o_fixHands(bike, rider);
+}
+
+// CVehicleAnimGroup::ComputeAnimDoorOffsets (REA 0x6EA79C) reads its door's offset, the first time, off the last frame
+// of the group's anim through the static association's hierarchy (+0x18) with no test, and that hierarchy is none while
+// the group's anim block (a van's, a bike's, a coach's) is not in memory: the game loads a block before its own entry or
+// exit. A copy of the other game's person, dead in a car's copy and being dragged out of it, was put out of it by the mod
+// (WARP_CHAR_FROM_CAR_TO_COORD flushes its tasks, and the drag-out's last step runs at once) and the game read address 8
+// (06.12.2026). With no anim in memory the offset is none, the door's own place (the step then puts the ped clear of the
+// car), and nothing is kept: the next call with the block loaded computes it. Doors 1-6 and their anims and flag bits
+// are the function's tables (0x26D6F8, 0x26D710: the bit is exp2f of a float), the rest 0x167 and bit 3.
+struct DoorOffset {
+    float x, y, z;
+};
+DoorOffset (*o_doorOffsets)(uint8_t*, int) = nullptr;
+DoorOffset H_doorOffsets(uint8_t* group, int door) {
+    static auto assocOf = game::Fn<uint8_t* (*)(int, int)>("_ZN12CAnimManager18GetAnimAssociationE12AssocGroupId11AnimationId");
+    static constexpr int kAnim[6] = {0x169, 0x16B, 0x175, 0x177, 0x17A, 0x17B};
+    static constexpr int kBit[6] = {4, 3, 9, 10, 11, 11};
+    const float* known = (const float*)(group + 0x40 + door * 12);
+    if (assocOf && known[0] == 0.0f && known[1] == 0.0f && known[2] == 0.0f) {
+        bool listed = door >= 1 && door <= 6;
+        int anim = listed ? kAnim[door - 1] : 0x167, bit = listed ? kBit[door - 1] : 3;
+        int id = (int8_t)group[(Field<uint32_t>(group, 4) & (1u << bit)) ? 1 : 0];
+        uint8_t* assoc = assocOf(id, anim);
+        if (!assoc || !Field<void*>(assoc, 0x18)) {
+            static int told = 0;
+            if (told++ < 5) LOGW("A car door's offset (group %d, anim %d) with its anims not in memory: none", id, anim);
+            return DoorOffset{0.0f, 0.0f, 0.0f};
+        }
+    }
+    return o_doorOffsets(group, door);
 }
 
 bool H_setInDriver(void* task, void* ped) { return CarGone(task, ped) || o_setInDriver(task, ped); }
@@ -125,17 +161,87 @@ void H_brainStart(void* brains, uint8_t index, void* entity, uint8_t flag) {
 // number under 20000 with no test (23.11: the resume save of a pause, CJ in FAM4 of the packs, crashed its load). The
 // player is saved as CJ, the skin comes back from coop.ini after the load; and a model with no model info is not asked
 // for (a save made so before, a number from the network), as the game could not load it anyway.
+// A mission's save (IsMissionSave: the checkpoint a mission's retry loads) writes every ped, the other games' copies too,
+// of type PLAYER2, which CPools::LoadPedPool makes CCivilianPed of the saved model (REA 0x568B8C). A copy in a pack skin
+// went in with its own number, the retry's load had no model info for it and crashed in CEntity::SetModelIndex, at every
+// load of that save after (05.12.2026, 19996). Such a ped is saved as male01, which LoadPedPool asks the streaming for
+// itself; one of an older save is made as male01 (H_civilianPed). Both are taken out after the load (DropLoadedCopies).
+// A copy's record is longer than the load reads: CPlayerPed::Save (vtable +0xC8) writes CPed's part (4 + 0x1A4 bytes)
+// and the player's block (4 + 0x88), and LoadPedPool makes a CCivilianPed of a record of type PLAYER2, whose CPed::Load
+// reads CPed's part only (REA 0x564E80, 0x564E0C, 0x568B8C). Every ped after a copy was read 0x8C bytes off, the next one
+// made with a type out of the middle of a record, and CPed::CPed crashed on its type's data (06.12.2026, a mission's retry
+// of a phone host with two partners, 0x587018). The copies stay out of the save: their pool slots look free for its time
+// (flag bit 7, as both of SavePedPool's loops test), as in any save off a mission, which keeps no ped but the player;
+// CPedGroups::Load and CPedScriptedTaskRecord::Load take a ped they do not find as none. A copy's record of an older save
+// has its player's block read past (H_pedLoad).
+// The people's tasks go into a mission's save right after (CPools::Save: SavePedTasks), each under its ped's handle, of the
+// peds a mission made (+0x548 == 2, the copies too). The copies were hidden in SavePedPool alone till 13.12.2026, their
+// tasks went in, and CPools::LoadPedTasks read the ped it did not find with no test (0x568E40, a phone host's retry from a
+// mission's checkpoint, 12.12): hidden there as well; the load's side is H_loadPedTasks.
+constexpr int kStandIn = 7;  // male01: the game's first ped model
+constexpr int kPedSize = 0x9C8;  // a ped pool slot (SavePedPool's stride)
+int SavedPedModel(int model) { return model >= 300 ? kStandIn : model; }  // 0 CJ, 7-288 the game's people, 290-299 special
+struct HiddenCopies {  // the copies' pool slots look free while it lives
+    std::vector<uint8_t*> slots;
+    HiddenCopies() {
+        static auto findPlayer = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
+        static auto* pool = (uint8_t**)game::Addr("_ZN6CPools11ms_pPedPoolE");
+        if (!pool || !*pool) return;
+        void* me = findPlayer ? findPlayer(-1) : nullptr;
+        uint8_t* objects = Field<uint8_t*>(*pool, 0);
+        uint8_t* flags = Field<uint8_t*>(*pool, 8);
+        int size = Field<int32_t>(*pool, 0x10);
+        for (void* c : copyped::Copies()) {
+            ptrdiff_t i = ((uint8_t*)c - objects) / kPedSize;
+            if (c == me || i < 0 || i >= size || objects + i * kPedSize != c || (flags[i] & 0x80)) continue;
+            flags[i] |= 0x80;
+            slots.push_back(&flags[i]);
+        }
+    }
+    ~HiddenCopies() {
+        for (uint8_t* f : slots) *f &= 0x7F;
+    }
+    HiddenCopies(const HiddenCopies&) = delete;
+    HiddenCopies& operator=(const HiddenCopies&) = delete;
+};
+// A task that points at a copy (an enemy of the mission's who shoots at the partner) keeps its handle, and a hidden
+// slot's is its number with the free bit: after the retry that very slot is free, its number the same, and CPools::GetPed,
+// which tests nothing else (REA 0x4B1FCC), took the deleted ped for found (13.12.2026, found by reading, the retry does not
+// make the pools anew). -1 goes into the save instead, the game's own "nobody".
+bool g_savingTasks = false;
+int (*o_getPedRef)(void*) = nullptr;
+int H_getPedRef(void* ped) {
+    int ref = o_getPedRef(ped);
+    return g_savingTasks && (ref & 0x80) ? -1 : ref;
+}
+bool (*o_savePedTasks)() = nullptr;
+bool H_savePedTasks() {
+    HiddenCopies hidden;
+    g_savingTasks = true;
+    bool ok = o_savePedTasks();
+    g_savingTasks = false;
+    return ok;
+}
 bool (*o_savePedPool)() = nullptr;
 bool H_savePedPool() {
     static auto findPlayer = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
+    static auto getPed = game::Fn<void* (*)(int)>("_ZN6CPools6GetPedEi");
     void* me = findPlayer ? findPlayer(-1) : nullptr;
-    int16_t was = me ? Field<int16_t>(me, 0x32) : 0;  // CEntity::m_nModelIndex
-    bool own = was >= 300;                            // 0 CJ, 7-288 the game's people, 290-299 the special characters
-    if (own) Field<int16_t>(me, 0x32) = 0;
+    HiddenCopies hidden;
+    std::vector<std::pair<void*, int16_t>> own;  // CEntity::m_nModelIndex before the save
+    for (int h : getPed ? game::PoolHandles("_ZN6CPools11ms_pPedPoolE") : std::vector<int>{}) {
+        void* p = getPed(h);
+        int16_t was = p ? Field<int16_t>(p, 0x32) : 0;
+        if (SavedPedModel(was) == was) continue;
+        own.push_back({p, was});
+        Field<int16_t>(p, 0x32) = p == me ? 0 : kStandIn;  // ours a CPlayerPed of model 0 whatever was saved
+    }
     bool ok = o_savePedPool();
-    if (own) {
-        Field<int16_t>(me, 0x32) = was;
-        LOGI("A save: our player in an own skin (model %d) saved as CJ", was);
+    if (!hidden.slots.empty()) LOGI("A save: %d copies of the other players left out of its people", (int)hidden.slots.size());
+    for (auto& [p, was] : own) {
+        Field<int16_t>(p, 0x32) = was;
+        LOGI("A save: %s in an own skin (model %d) saved as %s", p == me ? "our player" : "a ped", was,
+             p == me ? "CJ" : "male01");
     }
     return ok;
 }
@@ -164,6 +270,27 @@ void H_requestModel(int model, int flags) {
         if (told++ < 5) LOGW("Model %d asked for has no model info: left out (the game would have crashed)", model);
         return;
     }
+    // A model with no place in the game's archives (CStreamingInfo's size +0xC is 0: no entry of the IMGs has size 0)
+    // and not in memory (+0x10) could only be read from a place never set: CStreaming::RequestModelStream (REA 0x3B2734)
+    // takes a model's position and size only when its size is not 0, and the stream thread read with whatever its
+    // registers held (03.12 and 05.12.2026: the PED.IFP block, which the game loads itself at its start, asked for by the
+    // emotes' window; a garbage archive or a read past the streaming buffer). A TXD this build takes from its texture
+    // database at once (RequestModel marks 20000-24999 loaded), so those go on as they are.
+    static auto* streaming = (uint8_t*)game::Addr("_ZN10CStreaming16ms_aInfoForModelE");
+    if (streaming && (model < 20000 || model >= 25000)) {
+        const uint8_t* info = streaming + (size_t)model * 0x14;
+        if (info[0x10] == 0 && Field<uint32_t>(info, 0xC) == 0) {
+            static int told = 0;
+            if (told++ < 5) {
+                Dl_info at{};
+                void* caller = __builtin_return_address(0);
+                bool known = dladdr(caller, &at) && at.dli_fname;
+                LOGW("Model %d asked for has no place in the game's archives: left out (asked from %s +0x%lx)", model,
+                     known ? at.dli_fname : "?", known ? (unsigned long)((uintptr_t)caller - (uintptr_t)at.dli_fbase) : 0ul);
+            }
+            return;
+        }
+    }
     o_requestModel(model, flags);
 }
 
@@ -172,12 +299,24 @@ void H_requestModel(int model, int flags) {
 // player first (CCutsceneMgr::LoadCutsceneData: RebuildPlayerIfNeeded). The skin's model came out as CJ's clothes on the
 // skin's bones, whose bind pose is another: the cutscene's CJ lay in the air with his arms wound round him (23.11; the PC's
 // HookConstructPedModel). CJ's clothes go into his model alone; the cutscene's CJ (CSPLAY, cutscene: true) as before.
+// A build left out here still counts as made: CClothes::RebuildPlayer writes the look into CClothes::PlayerClothes
+// (0xC0C0C8) after the call, and CClothesBuilder::CreateSkinnedClump builds nothing for a look equal to the old one (null:
+// fat 0x70, muscle 0x74, the 10 models and 18 textures all the same), so the next build of model 0 kept its clump as it
+// was. In a game begun in a skin the prologue's build was left out, and after "CJ again" the player was model 0 with no
+// clothes, invisible (11.12 on the PC; the same code here by REA). That next build goes whole, as with no old look.
 void (*o_constructPedModel)(uint32_t, void*, const void*, bool) = nullptr;
+bool g_cjLeftOut = false;
 void H_constructPedModel(uint32_t model, void* clothes, const void* old, bool cutscene) {
     if (!cutscene && model != 0) {
         static int told = 0;
         if (told++ < 3) LOGI("CJ's clothes not built into model %u: a skin is worn", model);
+        g_cjLeftOut = true;
         return;
+    }
+    if (!cutscene && g_cjLeftOut) {
+        g_cjLeftOut = false;
+        LOGI("CJ's clothes built whole: a build of them was left out while a skin was worn");
+        old = nullptr;
     }
     o_constructPedModel(model, clothes, old, cutscene);
 }
@@ -198,39 +337,52 @@ void H_clearSpace(const void* pos, void* entity) {
     o_clearSpace(pos, entity);
 }
 
-// The pool of col models (CPools::Initialise: 10150 here as on the PC). The map takes nearly all of them for good and
-// every vehicle and ped model in memory one more; the streets of two players hold more of those than one player's. A ped
-// model loaded with the pool full crashed the PC partner's game (05.11): CPedModelInfo::CreateHitColModelSkinned of this
-// build constructs its new CColModel unchecked too (CColModel::operator new gives null from a full pool). Made anew with
-// 20000 places right after the game made it empty (the PC's patch of its size; CGame::Init1 calls it through the PLT).
-// CPool here: its objects 0, flags 8, size 0x10, first free 0x14 (-1), owns its arrays 0x18; a CColModel 0x38 bytes, a
-// free place's flag 0x80 (CPools::Initialise's loop).
-constexpr int kColModelPlaces = 20000, kColModelSize = 0x38;
+// Pools too small for two players' streets, made anew with more places right after the game made them empty
+// (CPools::Initialise; CGame::Init1 calls it through the PLT). A full one gives null from its operator new, and this build
+// writes into it with no test:
+// - col models, 10150 as on the PC: the map takes nearly all of them for good and every vehicle and ped model in memory one
+//   more (the PC partner's crash of 05.11, CPedModelInfo::CreateHitColModelSkinned);
+// - entry nodes, one for each map sector a ped, a vehicle or an object stands in: CPhysical::Add (0x4A0B14) crashed a phone
+//   host as the population made a lamp post real (12.12.2026), with the others' cars and people in its 500 as well;
+// - tasks and events, used up by the same people's number (no crash seen).
+// CPool here: its objects 0, flags 8, size 0x10, first free 0x14 (-1), owns its arrays 0x18; a free place's flag 0x80
+// (CPools::Initialise's loops). Byte arrays: the game's new[] and delete[] of them are malloc and free (no cookie for a
+// trivial type), and the pool frees its arrays with delete[] on a shutdown.
+struct PoolSize {
+    const char *pool, *name;
+    int was, now, itemSize;
+};
+constexpr PoolSize kPools[] = {
+    {"_ZN6CPools16ms_pColModelPoolE", "col models", 10150, 20000, 0x38},
+    {"_ZN6CPools21ms_pEntryInfoNodePoolE", "entry nodes", 500, 2000, 0x28},
+    {"_ZN6CPools12ms_pTaskPoolE", "tasks", 500, 1500, 0xA8},
+    {"_ZN6CPools13ms_pEventPoolE", "events", 200, 600, 0x58},
+};
 void (*o_poolsInit)() = nullptr;
 void H_poolsInit() {
     o_poolsInit();
-    static auto** pool = (uint8_t**)game::Addr("_ZN6CPools16ms_pColModelPoolE");
-    uint8_t* p = pool ? *pool : nullptr;
-    if (!p || Field<int32_t>(p, 0x10) != 10150) {
-        LOGW("Col model pool left as it is (%s)", p ? "another size" : "not found");
-        return;
+    for (const PoolSize& s : kPools) {
+        auto** pool = (uint8_t**)game::Addr(s.pool);
+        uint8_t* p = pool ? *pool : nullptr;
+        if (!p || Field<int32_t>(p, 0x10) != s.was) {
+            LOGW("Pool of %s left as it is (%s)", s.name, p ? "another size" : "not found");
+            continue;
+        }
+        auto* objects = (uint8_t*)malloc((size_t)s.now * s.itemSize);
+        auto* flags = (uint8_t*)malloc(s.now);
+        if (!objects || !flags) {
+            free(objects), free(flags);
+            continue;
+        }
+        memset(flags, 0x80, s.now);
+        free(Field<void*>(p, 0x00));
+        free(Field<void*>(p, 0x08));
+        Field<uint8_t*>(p, 0x00) = objects;
+        Field<uint8_t*>(p, 0x08) = flags;
+        Field<int32_t>(p, 0x10) = s.now;
+        Field<int32_t>(p, 0x14) = -1;
+        LOGI("Pool of %s: %d places", s.name, s.now);
     }
-    // byte arrays: the game's new[] and delete[] of them are malloc and free (no cookie for a trivial type), and the pool
-    // frees its arrays with delete[] on a shutdown
-    auto* objects = (uint8_t*)malloc((size_t)kColModelPlaces * kColModelSize);
-    auto* flags = (uint8_t*)malloc(kColModelPlaces);
-    if (!objects || !flags) {
-        free(objects), free(flags);
-        return;
-    }
-    memset(flags, 0x80, kColModelPlaces);
-    free(Field<void*>(p, 0x00));
-    free(Field<void*>(p, 0x08));
-    Field<uint8_t*>(p, 0x00) = objects;
-    Field<uint8_t*>(p, 0x08) = flags;
-    Field<int32_t>(p, 0x10) = kColModelPlaces;
-    Field<int32_t>(p, 0x14) = -1;
-    LOGI("Col model pool: %d places", kColModelPlaces);
 }
 
 // where a call came from, for the log: the library and the place in it
@@ -323,8 +475,11 @@ void H_deleteMissionObjects() {  // a load's: every place first
 // A save can bring the mission flag up with nothing in it left to lower it: a save house's save has it up and PSAVE1
 // lowers it a second after the load, a save made in a mission or while dead keeps it. With it up the game shows no
 // mission markers and no save disks, launches no story mission, and the partners see the host on a mission for good (the
-// PC's: both players of a session lost the story after a host swap). Lowered when a minute after the load no mission
-// script holds it (the PC's HealInheritedFlag), in a game of one's own too: such a save is broken there as well.
+// PC's: both players of a session lost the story after a host swap). Lowered when ten seconds after the load no mission
+// script holds it (the PC's HealInheritedFlag, which gives it a minute: that was a minute of a phone host's story not
+// starting, 12.12.2026), in a game of one's own too: such a save is broken there as well. Of mainv1.scm's threads that
+// a load brings back only PSAVE1 raises it with no mission, for that one second; the gyms' and shops' scripts do not come
+// back with a save.
 // CTheScripts::OnAMissionFlag is the flag's place in ScriptSpace, 1 on a mission (CTheScripts::IsPlayerOnAMission); a
 // script is a mission's by CRunningScript::m_bIsMission 0x12C.
 uint64_t g_inheritedFlagMs = 0;
@@ -351,8 +506,92 @@ struct SavedCopy {
     int handle, model;
 };
 std::vector<SavedCopy> g_dropAfterLoad;
+std::vector<void*> g_noModelPeds;  // made as male01 by the last load: their saved model is none this game has
+std::vector<void*> g_playerRecords;  // made by the load running of a PLAYER2 record: CPlayerPed::Save wrote it (a copy)
+bool g_loadingPeds = false;
 
 int ModelOf(const void* e) { return Field<int16_t>(e, 0x32); }  // CEntity::m_nModelIndex
+
+bool (*o_loadPedPool)() = nullptr;
+bool H_loadPedPool() {
+    g_noModelPeds.clear();
+    g_playerRecords.clear();
+    g_loadingPeds = true;
+    bool ok = o_loadPedPool();
+    g_loadingPeds = false;
+    g_playerRecords.clear();
+    return ok;
+}
+// CPed::Load, the load's call through the vtable of CCivilianPed (its slot +0xD0 is CPed's): a copy's record of a save
+// made before the copies stayed out has CPlayerPed's block after CPed's part, read past here as CPlayerPed::Load reads it
+bool (*o_pedLoad)(void*) = nullptr;
+bool H_pedLoad(void* ped) {
+    bool ok = o_pedLoad(ped);
+    auto it = std::find(g_playerRecords.begin(), g_playerRecords.end(), ped);
+    if (it == g_playerRecords.end()) return ok;
+    g_playerRecords.erase(it);
+    static auto read = game::Fn<bool (*)(void*, int)>("_ZN19CGenericGameStorage23_LoadDataFromWorkBufferEPvi");
+    int32_t size = 0;
+    uint8_t block[0x88];
+    if (read) read(&size, 4);
+    if (read && size == (int32_t)sizeof block) read(block, size);
+    if (size == (int32_t)sizeof block) LOGW("A loaded save had a copy of another player: its player's block read past");
+    else LOGE("A loaded save's ped of type PLAYER2 had no player's block (%d): the people after it may be wrong", size);
+    return ok;
+}
+void (*o_civilianPed)(void*, int, uint32_t) = nullptr;
+void H_civilianPed(void* ped, int type, uint32_t model) {
+    static auto* const* infos = (void* const*)game::Addr("_ZN10CModelInfo16ms_modelInfoPtrsE");
+    static auto request = game::Fn<void (*)(int, int)>("_ZN10CStreaming12RequestModelEii");
+    static auto loadAll = game::Fn<void (*)(bool)>("_ZN10CStreaming22LoadAllRequestedModelsEb");
+    if (g_loadingPeds && type == 1) g_playerRecords.push_back(ped);  // PED_TYPE_PLAYER2: only the copies have it here
+    if (g_loadingPeds && infos && request && loadAll && (model >= 20000 || !infos[model])) {
+        LOGW("A loaded save had a ped (type %d) of model %u, which this game has not: made as male01, taken out after",
+             type, model);
+        request(kStandIn, 0x10);  // as LoadPedPool asks for a saved ped's model before making it
+        loadAll(true);
+        g_noModelPeds.push_back(ped);
+        model = kStandIn;
+    }
+    o_civilianPed(ped, type, model);
+}
+// The tasks of a save name peds by their handles: their own (CPools::LoadPedTasks) and their targets (some thirty kinds of
+// task in CTask::CreateTask), a copy of another player among them, who is in no save. A handle with no ped gets a male01
+// made for the load of the tasks alone: what the save has for it is read into it (the saves of 06.12-12.12.2026 have the
+// copies' own tasks, of no known length), and a task aimed at it finds its target deleted right after, as in any play.
+bool g_loadingTasks = false;
+void* g_taskStandIn = nullptr;
+void* (*o_getPed)(int) = nullptr;
+void* H_getPed(int handle) {
+    // a handle with the free bit: a copy hidden as its save was made (H_savePedTasks, the saves of 13.12.2026)
+    void* found = g_loadingTasks && handle >= 0 && (handle & 0x80) ? nullptr : o_getPed(handle);
+    if (found || !g_loadingTasks || handle < 0) return found;
+    static auto request = game::Fn<void (*)(int, int)>("_ZN10CStreaming12RequestModelEii");
+    static auto loadAll = game::Fn<void (*)(bool)>("_ZN10CStreaming22LoadAllRequestedModelsEb");
+    static auto place = game::Fn<void* (*)(size_t)>("_ZN4CPednwEm");
+    if (!g_taskStandIn && request && loadAll && place && o_civilianPed) {
+        request(kStandIn, 0x10);  // as H_civilianPed
+        loadAll(true);
+        if (void* p = place(kPedSize)) {
+            o_civilianPed(p, 4, kStandIn);  // PED_TYPE_CIVMALE
+            Field<uint8_t>(p, 0x548) = 2;   // a mission's: LoadPedTasks reads the tasks of no other
+            g_taskStandIn = p;
+        }
+    }
+    return g_taskStandIn;
+}
+bool (*o_loadPedTasks)() = nullptr;
+bool H_loadPedTasks() {
+    static auto destroy = game::Fn<void (*)(void*)>("_ZN12CCivilianPedD0Ev");
+    g_loadingTasks = true;
+    bool ok = o_loadPedTasks();
+    g_loadingTasks = false;
+    if (void* p = std::exchange(g_taskStandIn, nullptr)) {
+        LOGW("A loaded save's tasks named a ped it has not (a copy of another player): a stand-in took them and is gone");
+        if (destroy) destroy(p);
+    }
+    return ok;
+}
 std::string CopiesFile(const char* saveFile) {
     std::string name = saveFile;
     size_t cut = name.find_last_of("/\\");
@@ -418,12 +657,23 @@ void DropLoadedCopies() {
     if (!me || !getPed || !getVehicle) return;  // the world is not there yet: next frame
     void* myCar = (Field<uint8_t>(me, 0x585) & 1) ? Field<void*>(me, 0x708) : nullptr;  // bInVehicle, m_pVehicle
     int people = 0, players = 0, cars = 0;
+    auto drop = [&](void* p, int handle) {
+        if (copyped::RemoveStray(p)) ++players;
+        else if (Field<int32_t>(p, 0x720) > 1) game::Cmd(0x009B).I(handle).Run(), ++people;  // DELETE_CHAR: not a player
+    };
     for (const SavedCopy& c : g_dropAfterLoad) {  // the people first: a car's deletion leaves its riders standing
         void* p = c.kind == 'P' ? getPed(c.handle) : nullptr;
-        if (!p || p == me || ModelOf(p) != c.model || peds::NetIdOf(p)) continue;
-        if (copyped::RemoveStray(p)) ++players;
-        else if (Field<int32_t>(p, 0x720) > 1) game::Cmd(0x009B).I(c.handle).Run(), ++people;  // DELETE_CHAR: not a player
+        if (!p || p == me || ModelOf(p) != SavedPedModel(c.model) || peds::NetIdOf(p)) continue;
+        drop(p, c.handle);
     }
+    std::vector<int> live = g_noModelPeds.empty() ? std::vector<int>{} : game::PoolHandles("_ZN6CPools11ms_pPedPoolE");
+    for (void* p : g_noModelPeds)  // still in a live slot, not dropped above
+        for (int h : live)
+            if (getPed(h) == p) {
+                if (p != me && ModelOf(p) == kStandIn && !peds::NetIdOf(p)) drop(p, h);
+                break;
+            }
+    g_noModelPeds.clear();
     for (const SavedCopy& c : g_dropAfterLoad) {
         void* v = c.kind == 'V' ? getVehicle(c.handle) : nullptr;
         if (!v || v == myCar || ModelOf(v) != c.model || vehicles::KnownId(v)) continue;
@@ -449,6 +699,7 @@ bool H_genericLoad(bool& variablesLoaded) {
     int32_t* flag = MissionFlag();
     g_inheritedFlagMs = ok && flag && *flag == 1 ? NowMs() : 0;
     if (ok) ReadSavedCopies();
+    else g_noModelPeds.clear();  // a world that did not come: nothing of it to take out
     return ok;
 }
 
@@ -469,6 +720,17 @@ void H_pedExtract(uint8_t* s, void* ped) {
     o_pedExtract(s, ped);
 }
 
+// A PC texture of DXT1 with alpha on a GPU without DXT: the game's block decoder gave a block of four colours its 565
+// numbers as 5551 pixels (shared/game/DxtBlock.h, 06.12.2026: the packs' skins with such a texture were noise on a phone
+// with a PowerVR GPU). It runs on the render thread (RQ_Command_rqTextureMip), from
+// dxtSwizzler_CreateUncompressedTexture16 through its slot; the other outputs (565 of DXT1, 4444 of DXT3 and DXT5) stay
+// the game's.
+void (*o_decodeBlock)(const uint8_t*, uint16_t*, uint32_t, bool, uint32_t) = nullptr;
+void H_decodeBlock(const uint8_t* block, uint16_t* out, uint32_t pitch, bool dxt1, uint32_t type) {
+    if (type == game::dxt::kRgba5551) return game::dxt::DecodeDxt1Alpha(block, out, pitch, dxt1);
+    o_decodeBlock(block, out, pitch, dxt1, type);
+}
+
 // In a session the world is shared: the pause menu and the map do not stop it (the PC's HookStartUserPause, [game]
 // no_pause_menu). MobileMenu::Load pauses as the menu opens (CTimer::StartUserPause, REA 0x70DD90: the flag alone) and
 // CGame::Process skips the world while CTimer::m_UserPause is up; the menu is updated before that test, and
@@ -485,16 +747,30 @@ void RunUnderMenu() {
     if (game::Field<int32_t>(menu, 0x24) != 0 || game::Field<void*>(menu, 0x30) != nullptr) *userPause = 0;
 }
 
+// The game never gives a deleted texture's GL name back: ES2Texture's destructor puts the name into es2TexPool by the bytes
+// of its first level, and RQ_Command_rqInitTexture hands it to the next texture of that size (up to half as large again),
+// whatever the format and the mip levels of either (REA 0x794AA4, 0x793850). So a 64x64 picture of 32 bits without mip
+// levels becomes a 256x256 PVRTC one with them, 16384 bytes both. PowerVR's driver puts the small levels of the new one
+// (4096 bytes and less) straight into the memory laid out for the old one, finds the format changed at the next draw, reads
+// them back by the old format and runs out of the buffer: twelve crashes of 05.12-12.12.2026 on four makes of phones, all
+// in glDrawElements with the same numbers in the registers, "level 1, 128 wide, a row of 16" (the driver's
+// UnloadInconsistentTexture, ReadBackTextureData and IMGUnTwiddleTexture, read in a firmware of the same build). More of
+// them in a session: the other players' clothes and skins are such pictures, made and deleted as they come and go. The
+// pool's limit is what ES2InitTextures sets, and nothing else there: with none every name goes back with glDeleteTextures
+// and every texture is new to the driver.
+void H_initTextures() {}
+
 }  // namespace
 
 void Update() {
+    BindIdleWait();
     RunUnderMenu();
-    if (!g_dropAfterLoad.empty()) DropLoadedCopies();
+    if (!g_dropAfterLoad.empty() || !g_noModelPeds.empty()) DropLoadedCopies();
     if (!g_inheritedFlagMs) return;
     int32_t* flag = MissionFlag();
     if (!flag || *flag != 1 || MissionScriptRuns()) {
         g_inheritedFlagMs = 0;  // its holder let it go, or a mission runs
-    } else if (NowMs() - g_inheritedFlagMs > 60000) {
+    } else if (NowMs() - g_inheritedFlagMs > 10000) {
         *flag = 0;
         g_inheritedFlagMs = 0;
         LOGW("The loaded world kept the mission flag up with no script holding it: lowered");
@@ -502,14 +778,31 @@ void Update() {
 }
 
 void Install() {
+    {
+        char egl[PROP_VALUE_MAX] = {};
+        __system_property_get("ro.hardware.egl", egl);  // the GLES driver's name: adreno, mali, powervr, samsung
+        void* unused = nullptr;
+        bool off = game::Hook("_Z15ES2InitTexturesv", (void*)H_initTextures, &unused);
+        if (auto* pool = (uint8_t*)game::Addr("es2TexPool")) Field<int32_t>(pool, 0x18) = 0;  // set already when the mod came late
+        LOGI("Graphics: the GPU's driver \"%s\"; deleted textures' names %s", egl,
+             off ? "go back to it" : "are used again, as the game does");
+    }
     game::Hook("_ZN30CTaskSimpleCarSetPedInAsDriver10ProcessPedEP4CPed", (void*)H_setInDriver, (void**)&o_setInDriver);
     game::Hook("_ZN33CTaskSimpleCarSetPedInAsPassenger10ProcessPedEP4CPed", (void*)H_setInPassenger, (void**)&o_setInPassenger);
     game::Hook("_ZN23CTaskSimpleCarSetPedOut10ProcessPedEP4CPed", (void*)H_setOut, (void**)&o_setOut);
     game::Hook("_ZN5CBike14FixHandsToBarsEP4CPed", (void*)H_fixHands, (void**)&o_fixHands);
+    game::Hook("_ZN17CVehicleAnimGroup22ComputeAnimDoorOffsetsEi", (void*)H_doorOffsets, (void**)&o_doorOffsets);
+    game::Hook("_ZN4CPed4LoadEv", (void*)H_pedLoad, (void**)&o_pedLoad);
     game::Hook("_ZN19CAnimBlendClumpData12ForAllFramesEPFvP18AnimBlendFrameDataPvES2_", (void*)H_forAllFrames,
                (void**)&o_forAllFrames);
     game::Hook("_ZN17CScriptsForBrains27StartNewStreamedScriptBrainEhP7CEntityh", (void*)H_brainStart, (void**)&o_brainStart);
     game::Hook("_ZN6CPools11SavePedPoolEv", (void*)H_savePedPool, (void**)&o_savePedPool);
+    game::Hook("_ZN6CPools11LoadPedPoolEv", (void*)H_loadPedPool, (void**)&o_loadPedPool);
+    game::Hook("_ZN6CPools12SavePedTasksEv", (void*)H_savePedTasks, (void**)&o_savePedTasks);
+    game::Hook("_ZN6CPools9GetPedRefEP4CPed", (void*)H_getPedRef, (void**)&o_getPedRef);
+    if (game::Hook("_ZN6CPools6GetPedEi", (void*)H_getPed, (void**)&o_getPed))
+        game::Hook("_ZN6CPools12LoadPedTasksEv", (void*)H_loadPedTasks, (void**)&o_loadPedTasks);
+    game::Hook("_ZN12CCivilianPedC1E8ePedTypej", (void*)H_civilianPed, (void**)&o_civilianPed);
     game::Hook("_ZN10CStreaming12RequestModelEii", (void*)H_requestModel, (void**)&o_requestModel);
     game::Hook("_ZN8CClothes17ConstructPedModelEjR15CPedClothesDescPKS0_b", (void*)H_constructPedModel, (void**)&o_constructPedModel);
     game::Hook("_ZN11CTheScripts26ClearSpaceForMissionEntityERK7CVectorP7CEntity", (void*)H_clearSpace, (void**)&o_clearSpace);
@@ -520,6 +813,8 @@ void Install() {
     game::Hook("_ZN19CGenericGameStorage11GenericLoadERb", (void*)H_genericLoad, (void**)&o_genericLoad);
     game::Hook("_ZN19CGenericGameStorage11GenericSaveEi", (void*)H_genericSave, (void**)&o_genericSave);
     game::Hook("_ZN17CPedSaveStructure7ExtractEP4CPed", (void*)H_pedExtract, (void**)&o_pedExtract);
+    game::Hook("_Z31dxtSwizzler_DecodeDXTColorBlockPKhPtjbj", (void*)H_decodeBlock, (void**)&o_decodeBlock);
+    InstallScriptGuards();
 }
 
 }  // namespace coop::patches

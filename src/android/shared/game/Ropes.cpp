@@ -26,6 +26,18 @@ void Release(uint8_t* rope) {
     if (rope && release) release(rope);
 }
 
+void PickUp(uint8_t* rope, void* thing) {
+    static auto pickUp = Fn<void (*)(void*, void*)>("_ZN5CRope12PickUpObjectEP7CEntity");
+    if (!rope || !thing || !pickUp) return;
+    pickUp(rope, thing);
+    Field<uint32_t>(thing, PHYSICAL_FLAGS) |= CARRIED_BY_ROPE;
+}
+
+bool MayPickUp(void* v) {
+    return v && (Field<uint8_t>(v, 0x56D) & 0x10) && !(Field<uint32_t>(v, PHYSICAL_FLAGS) & SCORCHED) &&
+           !(Field<uint8_t>(v, 0x61A) & 0x60);
+}
+
 bool CraneWorked() {
     static auto* crane = (const int32_t*)Addr("_ZN6CRopes19PlayerControlsCraneE");
     return crane && *crane != 0;

@@ -1,9 +1,10 @@
 # Builds the mod on every push to main. A tag like v0.3.5, or Run workflow by hand, also makes the whole APK the way
-# the test APKs were made: the game's APK of 2.11.311, AML and SkyGFX come from the draft release "ci-inputs"
+# the test APKs were made: the game's APK of 2.11.311, AML, SkyGFX and the textures come from the draft release "ci-inputs"
 # (tools/ci_inputs.py), the skin packs, the animation packs and the skin voices from the PC repository (its tag of
 # the same name, or the ref given by hand), the signing key from the secret COOP_SIGNING_KEY (the testers' key: the
 # APK installs over theirs). The APK goes to the run's artifacts. A tag also publishes it as a release packed in zip
 # with the text of .github/release-notes.md: a release file must be under 2 GiB, past that the zip goes in volumes.
+# Beside it go libcoop.so and mod.list (tools/mod_list.py): the launchers of the phones update the mod by them.
 name: build
 
 on:
@@ -91,7 +92,23 @@ jobs:
           $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
           python tools/voices_mp3.py pc/package/coop/voices voices-mp3 $ff
 
-      - name: Get the game's APK, AML and SkyGFX
+      - name: Get Java for the launcher
+        if: steps.apk.outputs.ver != ''
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # the runner's SDK (ANDROID_HOME) has the platform and the build-tools it needs
+      - name: Build the launcher
+        if: steps.apk.outputs.ver != ''
+        env:
+          ANDROID_NDK: ${{ steps.ndk.outputs.ndk-path }}
+          PYTHONUTF8: "1"
+        shell: bash
+        run: ANDROID_SDK="$ANDROID_HOME" python tools/build_launcher.py
+
+      - name: Get the game's APK, AML, SkyGFX and the textures
         if: steps.apk.outputs.ver != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -112,10 +129,15 @@ jobs:
               f.write(os.environ["COOP_SIGNING_KEY"])
           os.makedirs("out", exist_ok=True)
           try:
+              if os.environ["GITHUB_REF"].startswith("refs/tags/v"):  # first: a tag that is not the mod's version stops here
+                  subprocess.run([sys.executable, "tools/mod_list.py", "build/release/bin/libcoop.so", "dist", "--key", key,
+                                  "--tag", os.environ["GITHUB_REF_NAME"]], check=True)
               subprocess.run([sys.executable, "tools/android_patch.py", "inputs/game.apk", "out/" + os.environ["APK"],
                               "--key", key, "--aml", "inputs/libAML.so", "--skygfx", "inputs/libSkyGFXMobile64.so",
+                              "--textures", "inputs/pc-textures.zip",
                               "--skinpacks", "pc/package/coop/skinpacks", "--animpacks", "pc/package/coop/packs",
-                              "--voices", "voices-mp3", "--mod", "build/release/bin/libcoop.so"], check=True)
+                              "--voices", "voices-mp3", "--mod", "build/release/bin/libcoop.so",
+                              "--ports", "build/release/bin", "--launcher", "build/launcher"], check=True)
           finally:
               os.remove(key)
           os.remove("inputs/game.apk")

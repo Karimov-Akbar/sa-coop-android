@@ -15,6 +15,7 @@
 #include "entities/vehicle/Quat.h"
 #include "entities/vehicle/StateAge.h"
 #include "shared/game/Game.h"
+#include "shared/game/Ropes.h"
 #include "shared/game/Script.h"
 #include "shared/game/Streaming.h"
 #include "shared/net/Session.h"
@@ -39,6 +40,7 @@ constexpr int kColors = 0x574, kExtras = 0x578, kDriver = 0x5A0;
 constexpr int kSteer = 0x600, kGas = 0x608, kBrake = 0x60C, kCreatedBy = 0x610, kHealth = 0x634, kDoorLock = 0x684;
 constexpr int kHorn = 0x6A4;
 constexpr int kPedVehicle = 0x708, kPedFlags1 = 0x585;  // CPed::m_pVehicle, bInVehicle (bit 0)
+constexpr int kAttachedTo = 0x150;                    // CPhysical::m_pAttachedTo
 constexpr int STATUS_PHYSICS = 3, STATUS_WRECKED = 5, CREATED_RANDOM = 1, CREATED_MISSION = 2, CREATED_PARKED = 3;
 constexpr int kPedType = 0x720;  // CPed::m_nPedType (CPlayerPed::GetPadFromPlayer): 0 and 1 the players
 constexpr int kSubclass = 0x738, SUBCLASS_TRAIN = 6;
@@ -55,6 +57,13 @@ constexpr int kDamageManager = 0x758, kBikeTyres = 0x84C, SUBCLASS_BIKE = 9;
 constexpr int kMisc = 0xA88, kGear = 0xC0C, kPlaneThrottle = 0xBD4, kTurretYaw = 0xB80, kTurretPitch = 0xB84, kRide = 0x830,
               kBmxTaps = 0xA1C, kLightTarget = 0xC34, kLightPower = 0xC40, kLightOn = 0xC59, kTowedBy = 0x638, kTowing = 0x640;
 constexpr int SUBCLASS_HELI = 3, SUBCLASS_PLANE = 4, SUBCLASS_BMX = 10, SUBCLASS_TRAILER = 11;
+// The mod shop's parts as the game keeps them (CVehicle::m_anUpgrades, the PC's 0x43A): 15 model numbers in the order
+// they went on, -1 for none (CVehicle::SetupUpgradesAfterLoad and RemoveVehicleUpgrade walk 0x57A-0x596, REA). The
+// handling's flags (m_nHandlingFlagsIntValue 0x4B8, bNosInst 0x80000: CAutomobile::NitrousControl sets it, its
+// ProcessControl tests it at 0x6A7FD4) and the nitro's timer (CAutomobile 0xAC0, the PC's 0x8A4: below 0 while it burns).
+// CAutomobile, the monster truck and the quad are subclasses 0-2.
+constexpr int kUpgrades = 0x57A, kHandlingFlags = 0x4B8, kNitroTimer = 0xAC0, SUBCLASS_QUAD = 2;
+constexpr uint32_t NOS_INST = 0x80000;
 bool Turret(int model) { return model == 432 || model == 601 || model == 407; }  // Rhino, SWAT, fire truck
 bool HasDamageManager(void* v) {  // CAutomobile and its kinds: car, monster truck, quad, helicopter, plane, trailer
     int t = Field<int32_t>(v, kSubclass);
@@ -119,6 +128,7 @@ struct NetVehicle {
     bool apart = false;        // a copy not here for our player's school or mod shop (SetApart)
     uint64_t bumpMs = 0, groundCheckMs = 0;  // a copy: our car's last touch; its ground's last look
     bool groundless = false;                 // a copy where this game has no ground: it stands where its owner has it
+    bool nosForced = false;  // a copy: given nitro (bNosInst) here only while its owner's burns, no bottle in it
 };
 
 std::map<uint16_t, NetVehicle> g_byId;
@@ -141,6 +151,11 @@ uint8_t* Mat(void* e) { return Field<uint8_t*>(e, kMatrix); }
 CVector Pos(void* e) { return Mat(e) ? *(CVector*)(Mat(e) + 0x30) : Field<CVector>(e, 0x08); }
 float Dist2D(const CVector& a, const Vec3& b) { return std::hypot(a.x - b.x, a.y - b.y); }
 int Status(void* v) { return Field<uint8_t>(v, kTypeStatus) >> 3; }
+bool HasNitroBottle(void* v) {
+    for (int slot = 0; slot < 15; ++slot)
+        if (int16_t m = Field<int16_t>(v, kUpgrades + 2 * slot); m >= 1008 && m <= 1010) return true;  // nto_b_l, _s, _tw
+    return false;
+}
 float OthersDistance(void* v) {
     CVector p = Pos(v);
     return players::OthersDistance(p.x, p.y, p.z, game::TrueArea(v));
@@ -450,7 +465,10 @@ void ApplyMirror(NetVehicle& nv, float dt) {
         groundZ(target.x, target.y, target.z + 2.0f, &found, nullptr);
         nv.groundless = !found;
     }
-    if (nv.groundless) {
+    if (Field<uint32_t>(v, game::ropes::PHYSICAL_FLAGS) & game::ropes::CARRIED_BY_ROPE) {
+        // on the magnet of our player's helicopter (the PC's #202): its hook carries the copy as it flies, and its own
+        // game hangs the car on that game's rope of our helicopter
+    } else if (nv.groundless) {
         SetMatrix(v, target, targetRot);
         move = CVector{};
         turn = CVector{};
@@ -480,6 +498,20 @@ void ApplyMirror(NetVehicle& nv, float dt) {
     Field<float>(v, kGas) = st.gas;
     Field<float>(v, kBrake) = st.brake;
     Field<float>(v, kHealth) = st.health;
+    // its nitro burns in its owner's game: NitrousControl (H_nitrous shows the flames) runs only for a car with nitro in it
+    // (bNosInst), and a copy may have no bottle (its look still on the way, or a game that sends none): it has the flag
+    // meanwhile (the PC's, 09.12)
+    if (type <= SUBCLASS_QUAD) {
+        uint32_t& handling = Field<uint32_t>(v, kHandlingFlags);
+        bool burns = (st.extras & WireVehicleState::X_NITRO) != 0;
+        if (burns && !(handling & NOS_INST)) {
+            handling |= NOS_INST;
+            nv.nosForced = true;
+        } else if (!burns && nv.nosForced) {
+            nv.nosForced = false;
+            if (!HasNitroBottle(v)) handling &= ~NOS_INST;  // CAutomobile::ProcessControl puts its flames out then
+        }
+    }
     auto& f0 = Field<uint8_t>(v, kFlags);
     auto& f5 = Field<uint8_t>(v, kFlags + 5);
     f0 = (uint8_t)((f0 & ~0x10u) | ((st.flags & WireVehicleState::F_ENGINE) ? 0x10u : 0u));
@@ -584,13 +616,13 @@ Look CaptureLook(const NetVehicle& nv) {
     if (Field<int32_t>(v, kSubclass) == SUBCLASS_BIKE) memcpy(l.tyres, (uint8_t*)v + kBikeTyres, 2);
     memcpy(l.colors, (uint8_t*)v + kColors, 4);
     l.lock = (uint8_t)Field<int32_t>(v, kDoorLock);
-    // the mod shop's parts and paintjob: only a car a player had can have them (bHasBeenOwnedByPlayer)
+    // The mod shop's parts as the game keeps them, the PC's way: the list in the order they went on. By the places on the
+    // car (GET_CURRENT_CAR_MOD) they came in another order than the PC's list, a pair (the side skirts, one model on the
+    // list) came twice, and nitro, hydraulics and the stereo (places 15-17) never went (09.12, the PC's ApplyLook takes
+    // them as a set now)
+    memcpy(l.upgrades, (uint8_t*)v + kUpgrades, sizeof l.upgrades);
+    // the paintjob: only a car a player had can have one (bHasBeenOwnedByPlayer)
     if ((Field<uint8_t>(v, kFlags + 2) & 2) && PartsReadable(v)) {
-        for (int slot = 0; slot < 15; ++slot) {
-            int model = -1;
-            Cmd(0x096D).I(nv.handle).I(slot).Out(&model).Run();  // GET_CURRENT_CAR_MOD
-            l.upgrades[slot] = (int16_t)(model > 0 ? model : -1);
-        }
         int pj = -1;
         Cmd(0x0988).I(nv.handle).Out(&pj).Run();  // GET_CURRENT_VEHICLE_PAINTJOB
         l.paintjob = (int8_t)pj;
@@ -657,16 +689,29 @@ void ApplyLook(NetVehicle& nv) {
     const Look& l = nv.look;
     memcpy((uint8_t*)v + kColors, l.colors, 4);
     bool pending = false;
-    bool parts = Field<uint8_t>(v, kFlags + 2) & 2 || l.paintjob >= 0 ||
-                 std::any_of(std::begin(l.upgrades), std::end(l.upgrades), [](int16_t u) { return u >= 0; });
+    auto anyPart = [](const int16_t* l15) { return std::any_of(l15, l15 + 15, [](int16_t u) { return u >= 0; }); };
+    // the copy's own parts too: the owner took its last one off
+    bool parts = Field<uint8_t>(v, kFlags + 2) & 2 || l.paintjob >= 0 || anyPart(l.upgrades) ||
+                 anyPart(&Field<int16_t>(v, kUpgrades));
     if (parts && !Field<void*>(v, 0x20)) pending = true, parts = false;  // no clump yet to look in: next frame
     if (parts && PartsReadable(v)) {
-        for (int slot = 0; slot < 15; ++slot) {
-            int have = -1;
-            Cmd(0x096D).I(nv.handle).I(slot).Out(&have).Run();  // GET_CURRENT_CAR_MOD
-            int want = l.upgrades[slot];
-            if (want == have || (want < 0 && have <= 0)) continue;
-            if (have > 0) Cmd(0x06E8).I(nv.handle).I(have).Run();  // REMOVE_VEHICLE_MOD
+        // The parts as a set, in whatever order they come (the PC's ApplyLook, 09.12): m_anUpgrades is a list in the order
+        // they went on (AddVehicleUpgrade: where the part it replaces was, else the first free place), and compared place
+        // by place with the other game's list the copy had its parts taken off and others put on at every look
+        int16_t* list = &Field<int16_t>(v, kUpgrades);
+        auto in = [](const int16_t* l15, int16_t m) { return std::find(l15, l15 + 15, m) != l15 + 15; };
+        int16_t had[15];
+        memcpy(had, list, sizeof had);
+        for (int16_t have : had) {
+            if (have < 0 || in(l.upgrades, have)) continue;
+            Cmd(0x06E8).I(nv.handle).I(have).Run();  // REMOVE_VEHICLE_MOD
+            // nitro, hydraulics and the stereo stay on the list there: RemoveVehicleUpgrade leaves it when
+            // ClearVehicleUpgradeFlags takes the part (REA 0x6E4C8C, the PC's 0x6DF930 the same)
+            for (int slot = 0; slot < 15; ++slot)
+                if (list[slot] == have) list[slot] = -1;
+        }
+        for (int16_t want : l.upgrades) {
+            if (want < 0 || in(list, want)) continue;
             // a part of a mod this game lacks crashes the streamer; not REQUEST_VEHICLE_MOD: the script's resource list
             if (want < 1000 || want > 1193 || !game::ModelExists(want) || (ValidMod && !ValidMod((uint32_t)want, v))) continue;
             if (!game::ModelReady(want)) {
@@ -955,6 +1000,53 @@ void HandleResync(uint8_t from, Reader&) {
     if (onResync) onResync(from);
 }
 
+// Without friendly fire a vehicle a player other than the shooter is in or on takes no hit from the shooter (the PC's
+// Damage.cpp, 30.10). The phone sent such hits and dropped none (14.12): the sender spares it now, the owner drops it too.
+// `except` is the shooter's id; our own player counts as ours (net's MyId).
+bool CarriesPlayerBut(void* v, int except) {
+    void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
+    int self = net::Net().MyId();
+    auto other = [&](void* p) {
+        if (!p) return false;
+        int id = p == me ? self : players::CopyOf(p);
+        return id >= 0 && id != except;
+    };
+    if (other(Field<void*>(v, kDriver))) return true;
+    for (int i = 0; i < 8; ++i)
+        if (other(Field<void*>(v, kCarPassengers + i * 8))) return true;
+    if (me && self != except && Field<void*>(me, kAttachedTo) == v) return true;  // aboard it (CPhysical::m_pAttachedTo)
+    static auto getPed = game::Fn<void* (*)(int)>("_ZN6CPools6GetPedEi");
+    for (auto& [id, peer] : net::Net().Peers()) {
+        int h = id != except && id != self && getPed ? players::HandleOf(id) : -1;
+        if (void* p = h >= 0 ? getPed(h) : nullptr; p && Field<void*>(p, kAttachedTo) == v) return true;
+    }
+    static auto* infos = (uint8_t*)game::Addr("_ZN6CWorld7PlayersE");  // our RC toy: CPlayerInfo::m_pRemoteVehicle +0xE0
+    return self != except && infos && Field<void*>(infos, 0xE0) == v;
+}
+
+// The petrol cap: a player's bullet within 0.25 m of the model's dummy 8 blows the car up (REA 14.12, CVehicle::
+// InflictDamage 0x6DB884: ms_modelInfoPtrs[model] +0x90 m_pVehicleStruct, the cap at +0x60, the matrix at +0x18, min(health,
+// 1100)). The hit went to the owner as a world point, and its car stood as far off as its lag there (14.12: a shot into the
+// cap of a car with a player in it never blew it up). The shooter's copy tells whether it hit the cap (the hit's piece,
+// unused for a vehicle: older builds read none), and the owner's game puts the hit on its own cap (the PC's the same).
+constexpr uint8_t kPetrolCapHit = 1;
+bool PetrolCapAt(void* v, CVector& at) {
+    static auto** infos = (void**)game::Addr("_ZN10CModelInfo16ms_modelInfoPtrsE");
+    int model = Field<int16_t>(v, 0x32);
+    void* info = infos && model >= 0 && model < 20000 ? infos[model] : nullptr;
+    auto* parts = info ? Field<const uint8_t*>(info, 0x90) : nullptr;
+    auto* m = Field<const uint8_t*>(v, 0x18);
+    if (!parts || !m) return false;
+    const auto& c = *(const CVector*)(parts + 0x60);
+    if (c.x == 0.0f && c.y == 0.0f && c.z == 0.0f) return false;
+    const auto& r = *(const CVector*)m;
+    const auto& f = *(const CVector*)(m + 0x10);
+    const auto& u = *(const CVector*)(m + 0x20);
+    const auto& p = *(const CVector*)(m + 0x30);
+    at = {p.x + r.x * c.x + f.x * c.y + u.x * c.z, p.y + r.y * c.x + f.y * c.y + u.y * c.z, p.z + r.z * c.x + f.z * c.y + u.z * c.z};
+    return true;
+}
+
 // A copy's damage is its owner's: our player's hit on it goes there (the PC's Damage.cpp), a collision its owner
 // simulates anyway, the rest is dropped (a copy has every proof too)
 void (*o_inflict)(void*, void*, int, float, CVector) = nullptr;
@@ -964,14 +1056,18 @@ void HookInflict(void* car, void* by, int weapon, float damage, CVector at) {
     if (!nv || !IsMirror(*nv) || !net::Net().Online()) return o_inflict(car, by, weapon, damage, at);
     void* me = FindPlayerPed(-1);
     bool byUs = by && me && (by == me || ((Field<uint8_t>(me, kPedFlags1) & 1) && by == Field<void*>(me, kPedVehicle)));
-    if (byUs && weapon != 49 && weapon != 50 && damage > 0.0f && damage < 10000.0f) {  // not WEAPON_RAMMEDBYCAR, RUNOVERBYCAR
+    if (byUs && weapon != 49 && weapon != 50 && damage > 0.0f && damage < 10000.0f &&  // not WEAPON_RAMMEDBYCAR, RUNOVERBYCAR
+        (net::Net().FriendlyFire() || !CarriesPlayerBut(car, net::Net().MyId()))) {
+        CVector cap{};
+        bool onCap = by == me && PetrolCapAt(car, cap) &&
+                     std::sqrt((at.x - cap.x) * (at.x - cap.x) + (at.y - cap.y) * (at.y - cap.y) + (at.z - cap.z) * (at.z - cap.z)) < 0.25f;
         Writer w(G_DAMAGE);
         w.U8(2);  // TARGET_VEHICLE
         w.U8(nv->owner);
         w.U16(nv->netId);
         w.U8((uint8_t)weapon);
         w.F32(damage);
-        w.U8(0);
+        w.U8(onCap ? kPetrolCapHit : 0);
         w.U8(0);
         w.Vec({at.x, at.y, at.z});
         if (weapon <= 15) w.U8(0xFF), w.U8(0xFF);  // a blow's move: none told from the phone
@@ -1138,11 +1234,40 @@ void HoldCarsWithoutGround() {
 // as we stood by it (the PC's ByTheirDoor).
 // Ours again (the PC's Release): here again, its collision as the game's, hurt here, a copy made by CREATE_CAR an ordinary
 // car (it is no script's any more: its game left)
+// A copy's status is the AI's (STATUS_PHYSICS), and for it CAutomobile::NitrousControl (REA 0x6AA3E0: status 3 fires as
+// soon as the nitro is ready, no pad asked) burned the nitro by itself: the copy of a car with a bottle used its charges
+// up and dropped the bottle, while its owner's burn was not shown (the PC's 08.12, "nitrous is not synced"). A copy burns
+// it while its owner's does (X_NITRO), its own charges and timer untouched; installing and removing (boost not 0:
+// SetVehicleUpgradeFlags, ClearVehicleUpgradeFlags) go on as ever. The flames' size as NitrousControl gives it.
+void (*o_nitrous)(void*, int8_t) = nullptr;
+void (*DoNitroEffect)(void*, float) = nullptr;
+void (*StopNitroEffect)(void*) = nullptr;
+void H_nitrous(void* v, int8_t boost) {
+    if (boost == 0 && net::Net().Online() && DoNitroEffect && StopNitroEffect)
+        if (auto it = g_byPtr.find(v); it != g_byPtr.end())
+            if (NetVehicle* nv = Find(it->second); nv && IsMirror(*nv)) {
+                if (nv->hasState && (nv->state.extras & WireVehicleState::X_NITRO)) {
+                    float gas = Field<float>(v, kGas);  // its owner's (ApplyMirror)
+                    DoNitroEffect(v, gas <= 0.0f ? 0.5f : gas * 0.5f + 0.5f);
+                } else {
+                    StopNitroEffect(v);
+                }
+                return;
+            }
+    o_nitrous(v, boost);
+}
+
 void Release(NetVehicle& nv) {
     if (!Alive(nv)) return;
     SetApart(nv, false);
     if (nv.noCollision) Field<uint8_t>(nv.veh, 0x28) |= 1u;  // CEntity::bUsesCollision
     nv.noCollision = false;
+    // ours now: with the nitro flag and no bottle its own NitrousControl would show flames that never go out
+    if (nv.nosForced && !HasNitroBottle(nv.veh)) {
+        Field<uint32_t>(nv.veh, kHandlingFlags) &= ~NOS_INST;
+        if (StopNitroEffect) StopNitroEffect(nv.veh);
+    }
+    nv.nosForced = false;
     SetProofs(nv.handle, false);
     if (nv.createdByUs && SetCreatedBy && Field<uint8_t>(nv.veh, kCreatedBy) == CREATED_MISSION && !ScriptHolds(nv.veh))
         SetCreatedBy(nv.veh, CREATED_RANDOM, false);
@@ -1198,6 +1323,9 @@ void Install() {
     TrailerTowLink = game::Fn<bool (*)(void*, void*, bool)>("_ZN8CTrailer10SetTowLinkEP8CVehicleb");
     game::Hook("_ZN6CWorld7ProcessEv", (void*)HookWorldProcess, (void**)&o_worldProcess);
     game::Hook("_ZN8CCarCtrl18CreateCarForScriptEi7CVectorh", (void*)H_createForScript, (void**)&o_createForScript);
+    DoNitroEffect = game::Fn<void (*)(void*, float)>("_ZN11CAutomobile13DoNitroEffectEf");
+    StopNitroEffect = game::Fn<void (*)(void*)>("_ZN11CAutomobile15StopNitroEffectEv");
+    game::Hook("_ZN11CAutomobile14NitrousControlEa", (void*)H_nitrous, (void**)&o_nitrous);
 }
 
 // Two slips of this build's carcols.dat against the PC's, by which the same car had another colour in the two games.
@@ -1513,6 +1641,9 @@ void Capture(void* v, WireVehicleState& st) {
         st.lightTarget = {t.x, t.y, t.z}, st.lightPower = Field<float>(v, kLightPower);
     }
     if (uint16_t tower = KnownId(Field<void*>(v, kTowedBy))) st.extras |= WireVehicleState::X_TOW, st.tower = tower;  // hooked
+    // nitro in it (bNosInst) and burning: CAutomobile::NitrousControl keeps its timer below 0 then (the PC's, 09.12)
+    if (type <= SUBCLASS_QUAD && (Field<uint32_t>(v, kHandlingFlags) & NOS_INST) && Field<float>(v, kNitroTimer) < 0.0f)
+        st.extras |= WireVehicleState::X_NITRO;
 }
 
 
@@ -1552,9 +1683,12 @@ std::vector<uint16_t> ClearMirrors(const CVector& at, float radius) {
     return ids;
 }
 
-void ApplyHit(uint8_t from, uint16_t netId, int weapon, float damage, float x, float y, float z) {
+void ApplyHit(uint8_t from, uint16_t netId, int weapon, float damage, float x, float y, float z, int piece) {
     NetVehicle* nv = Find(netId);
     if (!nv || IsMirror(*nv) || !Alive(*nv) || !o_inflict) return;
+    if (!net::Net().FriendlyFire() && CarriesPlayerBut(nv->veh, from)) return;
+    CVector at{x, y, z};
+    bool onCap = piece == kPetrolCapHit && PetrolCapAt(nv->veh, at);
     // The other player's copy is the damager (a mission's car only damaged by a player, a vigilante's target car, took no
     // hit of none; CPhysical's bInvulnerable 0x64 bit 22 off for it), its crime is its own game's (our wanted level kept),
     // as the PC's
@@ -1566,11 +1700,11 @@ void ApplyHit(uint8_t from, uint16_t netId, int weapon, float damage, float x, f
     flags &= ~(1u << 22);
     {
         game::KeepWanted keep;
-        o_inflict(nv->veh, attacker, weapon, damage, CVector{x, y, z});
+        o_inflict(nv->veh, attacker, weapon, damage, at);
     }
     if (only) flags |= 1u << 22;
     g_hitBy[netId] = from;
-    LOGD("Our vehicle %04X hit by player %d: weapon %d, damage %.0f", netId, from, weapon, damage);
+    LOGD("Our vehicle %04X hit by player %d: weapon %d, damage %.0f%s", netId, from, weapon, damage, onCap ? ", on its petrol cap" : "");
 }
 
 }  // namespace coop::vehicles

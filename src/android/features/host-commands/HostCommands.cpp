@@ -187,45 +187,118 @@ void HandleHint(uint8_t from, Reader& r) {
 // of the carrier ("Vertical Bird", "Dam and Blast"), the darkness of the Crack Palace and the casino's vault, the fire's
 // harm to its player ("Burning Desire"), the carrier's siren. The dark and the siren where the host is (300 m, the same
 // area). Its end puts them back.
-enum : uint8_t { ENV_AREA51 = 1, ENV_CARRIER = 2, ENV_DARK = 3, ENV_FIRE = 4, ENV_ALARM = 5, ENV_ROPE = 6 };
+enum : uint8_t { ENV_AREA51 = 1, ENV_CARRIER = 2, ENV_DARK = 3, ENV_FIRE = 4, ENV_ALARM = 5, ENV_ROPE = 6, ENV_WINCH = 7 };
 constexpr int32_t kAlarmStart = 1161, kAlarmStop = 1162;  // AE_SCRIPT_VERTICAL_BIRD_ALARM_START, _STOP
 bool g_changed[6] = {};
 
-// The host's ropes (ENV_ROPE, the PC's MissionRules: #159, #162, 25.11): each game hangs its own rope from a crane's part
-// or a helicopter given a winch and lets it out by its own player's keys. The host works the docks' crane of "Customs
-// Fast Track", or its Leviathan of "Up, Up and Away!" has a magnet: its copy here gets the same winch, and each rope of
-// the copy (or of a crane's part we follow, mission-objects) holds the host's length and picks nothing up: what the
-// host's carries is a copy that follows the host's. One the host said nothing of for 6 s is gone there (out of reach, the
-// mission dropped it): the winch we gave goes too. a: u16 the holder's net id, bit 16 a vehicle, the type in bits 20-22;
-// b: the length's float.
+// The ropes (ENV_ROPE, ENV_WINCH, the PC's MissionRules: #159, #162, 25.11; #202, 13.12): each game hangs its own rope
+// from a crane's part or a helicopter given a winch, and CRope::Update lets it out by pad 0 (and the touch buttons 46 and
+// 47 when our player flies a helicopter) whoever holds it. Who says what:
+//  * where a winch is: the host's game, for its mission's helicopters wherever their pilot is (host-rules' HostRopes). A
+//    partner flew the PC host's Leviathan of "Up, Up and Away!" and its own had no rope at all: the mission had put the
+//    winch on the host's copy;
+//  * the rope's length: the game of the helicopter's pilot, its owner, whose buttons work it (a crane's: the host's);
+//  * what the magnet holds: the owner's rope picks it up as its pilot flies; the game of the car hangs the real car on its
+//    own rope of the copy, where its mission asks for it (GRAB_ENTITY_ON_WINCH); a game that lets it go there (its
+//    mission's RELEASE_ENTITY_FROM_WINCH, a car it may not pick up) asks the owner to let go.
+// A copy's rope never picks up on its own and answers none of this game's buttons (H_ropeUpdate). a: u16 the holder's net
+// id, bit 16 a vehicle, the type in bits 20-22; ENV_ROPE's b: the length's float, ENV_WINCH's: the net id of the car the
+// magnet holds, -1 none.
 constexpr int32_t kRopeVehicle = 1 << 16;
+constexpr uint16_t kNothing = 0xFFFF;
 struct RopeWanted {
     float length = 0.0f;
-    uint64_t ms = 0;
-    bool winchGiven = false;  // we gave this copy its winch
+    uint64_t ms = 0, lengthMs = 0;  // the last word of it, the last of its length (its owner's)
+    bool winchGiven = false;        // we gave this helicopter its winch
+    uint16_t hold = kNothing;       // a car of ours the owner's magnet holds: ours hangs on our rope of the copy
+    bool hung = false;
 };
 std::map<int32_t, RopeWanted> g_ropesWanted;
+struct RopeSaid {
+    float length = -1.0f;
+    uint16_t held = kNothing;
+    uint64_t lengthMs = 0, heldMs = 0;
+};
+std::map<int32_t, RopeSaid> g_ropesSaid;  // owner: what each rope of ours said last
+struct Unwanted {
+    void* thing = nullptr;
+    uint64_t until = 0;
+};
+std::map<int32_t, Unwanted> g_winchLetGo;  // owner: a car another game asked our magnet to let go, not taken again a while
 void* (*GetObject)(int) = nullptr;
 
-void TakeRope(int32_t key, int32_t bits) {
+void SendEnv(uint8_t kind, int32_t a, int32_t b) {
+    Writer w(proto::G_MISSION_ENV);
+    w.U8(kind);
+    w.I32(a);
+    w.I32(b);
+    net::Net().Send(proto::CH_RELIABLE, w);
+}
+uint8_t* RopeOf(void* holder) {
+    for (int i = 0; holder && i < game::ropes::kCount; ++i)
+        if (uint8_t* rope = game::ropes::At(i); rope && rope[game::ropes::TYPE] && Field<void*>(rope, game::ropes::HOLDER) == holder)
+            return rope;
+    return nullptr;
+}
+void LetGo(uint8_t* rope) {  // ReleasePickedUpObject turns its hook's collision back on unchecked
+    if (Field<void*>(rope, game::ropes::CARRIED) && Field<void*>(rope, game::ropes::HOOK)) game::ropes::Release(rope);
+}
+bool IsVehicle(void* e) { return e && (Field<uint8_t>(e, 0x5A) & 7) == 2; }  // CEntity's type
+
+void TakeRope(uint8_t from, int32_t key, int32_t bits) {
     float length;
     memcpy(&length, &bits, 4);
     int type = (key >> 20) & 7;
-    if (!std::isfinite(length) || type < 1 || ((key & kRopeVehicle) && type > 3) || (key & ~(0xFFFF | kRopeVehicle | (7 << 20))))
+    bool vehicle = (key & kRopeVehicle) != 0;
+    if (!std::isfinite(length) || type < 1 || (vehicle && type > 3) || (key & ~(0xFFFF | kRopeVehicle | (7 << 20))))
         return;
+    auto& s = net::Net();
+    bool owner = vehicle ? vehicles::OwnerOf((uint16_t)(key & 0xFFFF)) == from : from == s.HostId();
+    if (!owner && from != s.HostId()) return;
     if (!g_ropesWanted.count(key) && g_ropesWanted.size() >= 16) return;
     RopeWanted& want = g_ropesWanted[key];
-    want.length = std::clamp(length, 0.01f, 0.9f);  // CRope::Update holds it there
     want.ms = NowMs();
+    if (owner) want.length = std::clamp(length, 0.01f, 0.9f), want.lengthMs = NowMs();  // CRope::Update holds it there
 }
 
-void PartnerRopes() {
+void TakeWinch(uint8_t from, int32_t key, int32_t id) {
+    if (!(key & kRopeVehicle) || (key & ~(0xFFFF | kRopeVehicle | (7 << 20))) || id < -1 || id > 0xFFFE) return;
+    uint16_t heli = (uint16_t)(key & 0xFFFF);
+    void* v = vehicles::VehicleOf(heli);
+    if (!v) return;
+    if (vehicles::OwnerOf(heli) == from) {  // its pilot's magnet holds this car, or nothing
+        if (!g_ropesWanted.count(key) && g_ropesWanted.size() >= 16) return;
+        RopeWanted& want = g_ropesWanted[key];
+        want.ms = NowMs();
+        uint16_t hold = id < 0 ? kNothing : (uint16_t)id;
+        if (hold == want.hold) return;
+        if (want.hung) {
+            if (uint8_t* rope = RopeOf(v)) LetGo(rope);
+            want.hung = false;
+        }
+        // a car of ours hangs here; another game's copy follows its own game
+        want.hold = hold != kNothing && vehicles::OwnedByUs(hold) && vehicles::VehicleOf(hold) ? hold : kNothing;
+    } else if (id < 0 && vehicles::OwnedByUs(heli)) {  // ours: another game let go of the car our magnet holds
+        uint8_t* rope = RopeOf(v);
+        void* carried = rope ? Field<void*>(rope, game::ropes::CARRIED) : nullptr;
+        if (!carried) return;
+        LetGo(rope);
+        g_winchLetGo[key] = {carried, NowMs() + 3000};
+        LOGI("Our magnet (vehicle %04X) lets go: player %d's game asked", heli, from);
+    }
+}
+
+// every frame: the winch where the host's mission has one; on a copy the rope's length is its owner's and it picks up
+// nothing but the car of ours the owner's magnet holds. One nobody said a word of for 6 s is gone there (out of reach,
+// the mission dropped it): the winch we gave goes too.
+void ApplyRopes() {
     for (auto it = g_ropesWanted.begin(); it != g_ropesWanted.end();) {
         int32_t key = it->first;
         RopeWanted& want = it->second;
         uint16_t id = (uint16_t)(key & 0xFFFF);
         void* holder = nullptr;
-        if (key & kRopeVehicle) holder = vehicles::OwnedByUs(id) ? nullptr : vehicles::VehicleOf(id);  // a copy of the host's
+        bool copy = true;
+        if (key & kRopeVehicle) holder = vehicles::VehicleOf(id), copy = !vehicles::OwnedByUs(id);
         else if (int h = objectHandleOf ? objectHandleOf(id) : -1; h >= 0 && GetObject) holder = GetObject(h);
         bool gone = NowMs() - want.ms > 6000;
         if (holder && (key & kRopeVehicle)) {
@@ -245,15 +318,90 @@ void PartnerRopes() {
             it = g_ropesWanted.erase(it);
             continue;
         }
-        for (int i = 0; holder && i < game::ropes::kCount; ++i) {
-            uint8_t* rope = game::ropes::At(i);
-            if (!rope || !rope[game::ropes::TYPE] || Field<void*>(rope, game::ropes::HOLDER) != holder) continue;
-            Field<float>(rope, game::ropes::LENGTH) = want.length;
-            if (Field<void*>(rope, game::ropes::CARRIED) && Field<void*>(rope, game::ropes::HOOK)) game::ropes::Release(rope);
+        if (uint8_t* rope = holder && copy ? RopeOf(holder) : nullptr) {
+            if (NowMs() - want.lengthMs < 6000) Field<float>(rope, game::ropes::LENGTH) = want.length;
+            void* carried = Field<void*>(rope, game::ropes::CARRIED);
+            void* ours = want.hold != kNothing && vehicles::OwnedByUs(want.hold) ? vehicles::VehicleOf(want.hold) : nullptr;
+            if (want.hold != kNothing && !want.hung) {
+                if (ours && game::ropes::MayPickUp(ours)) {
+                    game::ropes::PickUp(rope, ours);
+                    want.hung = true;
+                    carried = ours;
+                    LOGI("Vehicle %04X hangs on the magnet of vehicle %04X, as its pilot's game has it", want.hold, id);
+                } else {
+                    SendEnv(ENV_WINCH, key, -1);
+                    LOGI("Vehicle %04X: the magnet of vehicle %04X may not take it here, its pilot lets go", want.hold, id);
+                    want.hold = kNothing;
+                }
+            } else if (want.hung && (!ours || carried != ours)) {
+                // let go here (the mission's RELEASE_ENTITY_FROM_WINCH, the car gone): the pilot lets go too
+                SendEnv(ENV_WINCH, key, -1);
+                LOGI("Vehicle %04X: off the magnet of vehicle %04X here, its pilot lets go too", want.hold, id);
+                want.hold = kNothing, want.hung = false;
+            }
+            if (carried && (!want.hung || carried != ours)) LetGo(rope);
             rope[game::ropes::PICKUP_WAIT] = 60;  // what ReleasePickedUpObject leaves: no pick up for 60 frames
         }
         ++it;
     }
+}
+
+// every frame: what each winch of a helicopter of ours holds, for the games of the cars it can hold; its length too where
+// we are not the host (the host's host-rules says its own lengths)
+void OwnerRopes() {
+    auto& s = net::Net();
+    for (int i = 0; i < game::ropes::kCount; ++i) {
+        uint8_t* rope = game::ropes::At(i);
+        if (!rope) return;
+        uint8_t type = rope[game::ropes::TYPE];
+        void* holder = Field<void*>(rope, game::ropes::HOLDER);
+        if (!type || type > 3 || !IsVehicle(holder)) continue;
+        uint16_t id = vehicles::KnownId(holder);
+        if (!id || !vehicles::OwnedByUs(id)) continue;
+        int32_t key = id | kRopeVehicle | (int32_t)type << 20;
+        RopeSaid& said = g_ropesSaid[key];
+        float length = Field<float>(rope, game::ropes::LENGTH);
+        if (!s.IsHost() && NowMs() - said.lengthMs >= 150 &&
+            (std::fabs(length - said.length) >= 0.005f || NowMs() - said.lengthMs >= 2000)) {
+            said.length = length, said.lengthMs = NowMs();
+            int32_t bits;
+            memcpy(&bits, &length, 4);
+            SendEnv(ENV_ROPE, key, bits);
+        }
+        void* carried = Field<void*>(rope, game::ropes::CARRIED);
+        if (auto no = g_winchLetGo.find(key); no != g_winchLetGo.end()) {
+            if (NowMs() >= no->second.until) {
+                g_winchLetGo.erase(no);
+            } else {
+                if (carried == no->second.thing) LetGo(rope), carried = nullptr;
+                rope[game::ropes::PICKUP_WAIT] = 60;  // nothing picked up meanwhile: the hook still hangs by it
+            }
+        }
+        uint16_t held = IsVehicle(carried) ? vehicles::KnownId(carried) : 0;
+        if (!held) held = kNothing;
+        if (held != said.held || (held != kNothing && NowMs() - said.heldMs >= 2000)) {  // again every 2 s: a game loaded meanwhile
+            if (held != said.held) LOGI("Our magnet (vehicle %04X) %s", id, held == kNothing ? "lets go" : Format("holds vehicle %04X", held).c_str());
+            said.held = held, said.heldMs = NowMs();
+            SendEnv(ENV_WINCH, key, held == kNothing ? -1 : held);
+        }
+    }
+}
+
+// A copy's rope (another game's pilot works it) answers none of this game's buttons: let out, taken in and dropped by
+// CTheScripts::bEnableCraneRaise, bEnableCraneLower and bEnableCraneRelease, which gate pad 0 and the touch buttons for
+// every winch (REA 13.12: CRope::Update 0x4B85EC, 0x4B881C, 0x4B8834). A player beside the pilot dropped the mission's car.
+void (*o_ropeUpdate)(void*) = nullptr;
+void H_ropeUpdate(void* rope) {
+    static auto* raise = (uint8_t*)game::Addr("_ZN11CTheScripts17bEnableCraneRaiseE");
+    static auto* lower = (uint8_t*)game::Addr("_ZN11CTheScripts17bEnableCraneLowerE");
+    static auto* release = (uint8_t*)game::Addr("_ZN11CTheScripts19bEnableCraneReleaseE");
+    void* holder = Field<void*>(rope, game::ropes::HOLDER);
+    uint16_t id = net::Net().Online() && IsVehicle(holder) ? vehicles::KnownId(holder) : 0;
+    if (!id || vehicles::OwnedByUs(id) || !raise || !lower || !release) return o_ropeUpdate(rope);
+    uint8_t was[3] = {*raise, *lower, *release};
+    *raise = *lower = *release = 0;
+    o_ropeUpdate(rope);
+    *raise = was[0], *lower = was[1], *release = was[2];
 }
 
 void ApplyEnv(uint8_t kind, int32_t a, int32_t b) {
@@ -274,7 +422,7 @@ bool NearHost(float range) {
     float x, y, z;
     int8_t area;
     int mode;
-    if (!me || !players::StateOf(net::Net().HostId(), x, y, z, area, mode) || area != Field<int8_t>(me, 0x4B)) return false;
+    if (!me || !players::StateOf(net::Net().HostId(), x, y, z, area, mode) || area != game::PlayerArea(me)) return false;
     auto* m = Field<uint8_t*>(me, 0x18);
     game::CVector p = m ? *(game::CVector*)(m + 0x30) : Field<game::CVector>(me, 0x08);
     return std::sqrt((p.x - x) * (p.x - x) + (p.y - y) * (p.y - y) + (p.z - z) * (p.z - z)) < range;
@@ -283,7 +431,8 @@ bool NearHost(float range) {
 void HandleEnv(uint8_t from, Reader& r) {
     uint8_t kind = r.U8();
     int32_t a = r.I32(), b = r.I32();
-    if (r.Ok() && kind == ENV_ROPE && FromHost(from)) return TakeRope(a, b);
+    if (r.Ok() && (kind == ENV_ROPE || kind == ENV_WINCH) && from != net::Net().MyId() && FindPlayerPed && FindPlayerPed(-1))
+        return kind == ENV_ROPE ? TakeRope(from, a, b) : TakeWinch(from, a, b);
     if (!r.Ok() || !FromHost(from) || kind < ENV_AREA51 || kind > ENV_ALARM || (kind == ENV_ALARM && a != kAlarmStart && a != kAlarmStop))
         return;
     bool here = kind == ENV_DARK ? a != 0 : kind == ENV_ALARM && a == kAlarmStart;
@@ -325,6 +474,15 @@ void HandleFx(uint8_t from, Reader& r) {
             if (!std::isfinite(f)) return;
         bool plain = op == 0x064B, direction = op == 0x066A || op == 0x066C || op == 0x066E;
         if (!plain && op != 0x0669 && op != 0x066B && op != 0x066D && !direction) return;
+        // an effect this game has not (a mod's, or a crafted name) made an empty system, which the next command on it took
+        // for a real one (the PC's security check of 09.12): only the names of our own effects
+        static auto findBp = game::Fn<void* (*)(void*, const char*)>("_ZN11FxManager_c14FindFxSystemBPEPc");
+        static void* fxMan = (void*)game::Addr("g_fxMan");
+        if (!findBp || !fxMan || !findBp(fxMan, name.c_str())) {
+            static int told = 0;
+            if (told++ < 5) LOGW("The host's effect %s: this game has none such, left out", name.c_str());
+            return;
+        }
         int on = plain ? 0 : FxOn(kind, id);
         if (on < 0) return;
         Cmd c(op);
@@ -386,10 +544,14 @@ void Install() {
     s.SetHandler(proto::G_MISSION_HINT, HandleHint);
     s.SetHandler(proto::G_MISSION_ENV, HandleEnv);
     s.SetHandler(proto::G_MISSION_FX, HandleFx);
+    game::Hook("_ZN5CRope6UpdateEv", (void*)H_ropeUpdate, (void**)&o_ropeUpdate);
 }
 
 void Update() {
-    if (FindPlayerPed && FindPlayerPed(-1) && !g_ropesWanted.empty()) PartnerRopes();
+    if (FindPlayerPed && FindPlayerPed(-1) && net::Net().Online()) {
+        OwnerRopes();
+        if (!g_ropesWanted.empty()) ApplyRopes();
+    }
     if (!FindPlayerPed || !FindPlayerPed(-1) || (g_doors.empty() && g_noCollide.empty())) return;
     for (auto it = g_doors.begin(); it != g_doors.end();) {  // on the copy here, and on a new one in the next 10 s
         int handle = vehicles::HandleOf(it->car);
@@ -444,13 +606,19 @@ void Act() {
 
 // not at the host's mission's end: a rope is no mission's (a crane, a winch kept), and one the host stops telling of goes
 // in 6 s with its winch
-void ClearRopes() { g_ropesWanted.clear(); }  // the copies go with the session, their winches with them
+void ClearRopes() {  // the copies go with the session, their winches with them
+    g_ropesWanted.clear();
+    g_ropesSaid.clear();
+    g_winchLetGo.clear();
+}
 
 // The world goes: the effects (Fx_c::Reset) and the ropes (CRopes::Init) with it; an old handle could be a new effect's,
 // which ours killed (the PC's MissionRules OnGameStarted)
 void OnWorldGone() {
     g_fx.clear();
     g_ropesWanted.clear();
+    g_ropesSaid.clear();
+    g_winchLetGo.clear();
 }
 
 void Clear() {

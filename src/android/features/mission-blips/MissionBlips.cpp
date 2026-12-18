@@ -266,9 +266,9 @@ void HandleContacts(uint8_t from, Reader& r) {
     TakeHostContacts();
 }
 
-// A co-op save (radar::kCoopContact) holds the host's start points ours stood for as plain contact points no script of ours
-// knows. In a game of our own (no host's world on it) such a point goes once a point of our story stands there (the
-// story's own made again) or a mission starts by it (the mission's script would have taken its own away).
+// A co-op save's start points of the host's that our script did not take (radar::kCoopStory, host-world's StoryThreads). In a
+// game of our own (no host's world on it) such a point goes once a point of our story stands there (the story's own made
+// again) or a mission starts by it (the mission's script would have taken its own away).
 void TidyCoopContacts() {
     static uint64_t ms = 0;
     if (NowMs() - ms < 1000) return;
@@ -283,12 +283,12 @@ void TidyCoopContacts() {
     bool onMission = flag && space && *flag > 0 && Field<int32_t>(space, *flag) != 0;
     for (int i = 0; i < radar::kTraces; ++i) {
         uint8_t* t = radar::At(i);
-        if (!MissionContact(t) || Field<uint32_t>(t, radar::COLOUR) != radar::kCoopContact) continue;
+        if (!MissionContact(t) || !radar::IsCoopContact(t)) continue;
         const auto& at = Field<game::CVector>(t, radar::POS);
         bool twin = false;
         for (int j = 0; j < radar::kTraces && !twin; ++j) {
             const uint8_t* o = radar::At(j);
-            if (j == i || !MissionContact(o) || Field<uint32_t>(o, radar::COLOUR) == radar::kCoopContact) continue;
+            if (j == i || !MissionContact(o) || radar::IsCoopContact(o)) continue;
             const auto& q = Field<game::CVector>(o, radar::POS);
             twin = o[radar::SPRITE] == t[radar::SPRITE] && std::hypot(q.x - at.x, q.y - at.y) < 3.0f;
         }

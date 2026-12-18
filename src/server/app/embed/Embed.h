@@ -22,7 +22,6 @@ struct Options {
 };
 
 bool Start(const Options& options);  // false: the port is taken or the network is down (the log says which)
-void Stop();                         // returns when the server has ended and its profiles are on the disk
-bool Running();
+void Stop();                         // the server ends; waits for it 1.5 s at most
 
 }  // namespace coop::server::embed

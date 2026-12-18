@@ -16,7 +16,8 @@ extern std::function<void()> onSkins, onAnims, onCheats;
 // (MobileMenu::Render), as the PC's F9 opens in its menu: the button and the window alone, no skins or animations there
 void Draw(bool inMenu = false);
 void Open();  // the window opens on its next frame (the chat's /coop, as the PC's)
-void Install();  // an SA:COOP tile in the game's own main menu, which opens the window
+bool Close();  // false: it was not open
+void Install();  // the tiles of the game's own menus: SA:COOP in the title's, which opens the window, and «Quit game»
 bool Touch(int type, int id, int x, int y);  // Android's UI thread: true when the touch is ours
 
 }  // namespace coop::connect

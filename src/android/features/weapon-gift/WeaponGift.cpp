@@ -53,8 +53,9 @@ void Send(uint8_t op, uint8_t to, int type, int ammo) {
     Writer w(proto::G_WEAPON_GIFT);
     w.U8(op);
     w.U8(to);
-    w.U8((uint8_t)type);
+    w.U8(type <= 0xFF ? (uint8_t)type : 0);
     w.I32(ammo);
+    w.U16((uint16_t)type);  // the whole number at the end (the PC's 0.3.6, #180: a mod's weapon past the parachute)
     net::Net().Send(proto::CH_RELIABLE, w);
 }
 
@@ -98,8 +99,21 @@ void Handle(uint8_t from, Reader& r) {
     uint8_t op = r.U8(), to = r.U8();
     int type = r.U8();
     int32_t ammo = r.I32();
+    if (r.Ok() && r.Remaining() >= 2) type = r.U16();  // a PC of 0.3.6 and later: the whole number (#180)
     auto& s = net::Net();
-    if (!r.Ok() || from == s.MyId() || to != s.MyId() || !Giftable(type) || ammo <= 0 || ammo > kMaxAmmo) return;
+    if (!r.Ok() || from == s.MyId() || to != s.MyId() || type <= 0 || ammo <= 0 || ammo > kMaxAmmo) return;
+    // A mod's weapon past the parachute (a PC with a limit adjuster's table, #143): the phone's game has none of them. It
+    // goes back, not lost on the way (the PC's #180).
+    if (op == OP_GIVE && type > 46) {
+        Send(OP_BACK, from, type, ammo);
+        chat::Add(Format(TR("%s хочет передать вам оружие из мода (номер %d), но в вашей игре его нет. Оружие вернулось к игроку.",
+                            "%s wants to give you a weapon from a mod (number %d), but your game does not have it. The weapon went back."),
+                         s.PeerName(from).c_str(), type),
+                  kSystem);
+        LOGI("Weapon %d x%d from player %d: no such weapon here, sent back", type, ammo, from);
+        return;
+    }
+    if (!Giftable(type)) return;
     if (op == OP_GIVE) {
         g_incoming.push_back({from, type, ammo, false});
         return;

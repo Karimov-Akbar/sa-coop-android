@@ -780,7 +780,10 @@ bool RemoveStray(void* ped) {
     if (g_players && Field<void*>(g_players + kSlotSize, 0) == ped) Field<void*>(g_players + kSlotSize, 0) = nullptr;
     WorldRemove(ped);
     RemoveReferences(ped);
-    DeletePlayerPed(ped);
+    // A copy loaded from a save is a CCivilianPed (CPools::LoadPedPool makes one of every type but 0, 6, 18 and 19), whose
+    // player data (+0x540) is null for CPlayerPed's destructor to read (REA 0x5B586C): its own deleting destructor, the
+    // second slot of its table (CCivilianPed's and CPlayerPed's alike, relocations 0x8246A0 and 0x825DD8).
+    (*(void (**)(void*))(*(uint8_t**)ped + 8))(ped);
     return true;
 }
 

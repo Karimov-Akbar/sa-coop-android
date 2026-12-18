@@ -21,8 +21,9 @@ void Install();
 void Update();  // once a frame: the host's world asked for and taken on
 void Clear();   // the session ended: our own values back
 void AskSoon();  // the host's mission ended: its progress is in its world a while later
-// A partner's save now holds the host's world (game::overlay::coopSave): the host's story lies on ours. Its name: the
-// host's last mission's GXT key, from its save (empty: not known).
+// A partner's save now holds the host's world (game::overlay::coopSave): the host's story lies on ours, and the save gets
+// the host's threads of the story too (StoryThreads.h). Its name: the host's last mission's GXT key, from its save (empty:
+// not known).
 bool CoopSave();
 const char* HostKey();
 // A value our own world changed for good during the session (a purchase of ours: its for-sale pickup and its buying
@@ -40,5 +41,7 @@ extern void (*onWritten)();
 // app: the host's cutscene loaded or playing here (host-scenes): a new game's intro on a partner ends only after it, its
 // cutscene clear, camera and fade would have cut the host's
 extern bool (*hostSceneHere)();
+// app: missionwait::CanStartNow (as the host we stand in a start point and wait for a partner: no mission is right)
+extern bool (*waitsForPartners)();
 
 }  // namespace coop::hostworld

@@ -11,6 +11,8 @@
 //  * CVehicle's subclass 0x738 (VEHICLE_TYPE_*), CPed in a vehicle 0x585 bit 0, its vehicle 0x708, CEntity's area 0x4B.
 #include "features/waypoint/Gps.h"
 
+#include <mod/amlmod.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -189,9 +191,21 @@ constexpr CRGBA kRed{225, 45, 45, 255}, kYellow{240, 200, 40, 255};
 CRGBA g_targetColour = kRed, g_routeColour = kRed;
 bool SameColour(const CRGBA& a, const CRGBA& b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
 CRGBA Rgba(uint32_t argb) { return CRGBA{(uint8_t)(argb >> 16), (uint8_t)(argb >> 8), (uint8_t)argb, 255}; }
+// The AML mod GTA:SA GPS (net.dk22pac.rusjj.gps; its port to this game is in third_party/mods/gps) draws a route of its
+// own to the map's target and, on a mission, to the mission's blip: with it loaded ours leaves those two to it (two
+// lines along one road would look like a fault) and still draws the way to another player's waypoint and, off a
+// mission of this game, to a mission's blip (a partner's game has the host's blips and no mission of its own).
+bool (*IsOnAMission)() = nullptr;  // CTheScripts::IsPlayerOnAMission, as GPS asks it
+bool GpsModLoaded() {
+    static int loaded = -1;  // asked in the game, when every mod is in
+    if (loaded < 0) loaded = aml && aml->HasMod("net.dk22pac.rusjj.gps") ? 1 : 0;
+    return loaded == 1;
+}
+
 bool Target(V2& out, V2 from) {
     uint32_t argb = 0;
     if (const uint8_t* t = radar::Of(radar::MapTarget())) {
+        if (GpsModLoaded()) return false;
         out = {Field<float>(t, radar::POS), Field<float>(t, radar::POS + 4)};
         g_targetColour = players::OwnMarkArgb(argb) ? Rgba(argb) : kRed;
         return true;
@@ -201,6 +215,7 @@ bool Target(V2& out, V2 from) {
         g_targetColour = players::MarkArgb(who, argb) ? Rgba(argb) : kRed;
         return true;
     }
+    if (GpsModLoaded() && IsOnAMission && IsOnAMission()) return false;
     g_targetColour = kYellow;
     bool found = false;
     float best = 1e30f;
@@ -276,6 +291,7 @@ void Install() {
     g_cutscene = (const bool*)game::Addr("_ZN12CCutsceneMgr10ms_runningE");
     g_radarOrigin = (const V2*)game::Addr("_ZN6CRadar16vec2DRadarOriginE");
     g_mobileMenu = (const uint8_t*)game::Addr("gMobileMenu");
+    IsOnAMission = Fn<bool (*)()>("_ZN11CTheScripts18IsPlayerOnAMissionEv");
     if (!g_paths || !FindPlayerPed || !ClosestNode || !PathSearch || !RequestNodes || !ReleaseNodes || !ToRadar || !ToScreen || !Polygon ||
         !g_currArea || !g_cutscene || !g_radarOrigin || !g_mobileMenu ||
         !game::Hook("_ZN6CRadar7DrawMapEv", (void*)H_drawMap, (void**)&o_drawMap)) {

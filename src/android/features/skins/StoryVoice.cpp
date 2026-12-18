@@ -16,6 +16,7 @@
 //    by its ped type. The choice is made on the game thread each frame and read by the loader's: a line loaded before
 //    the skin was put on stays as it is until the game loads it again (it keeps a line its slot already holds).
 //  * Each game chooses for itself: nothing goes over the network.
+//  * A bank of the player's own folder (a dub: SCRIPT.osw, the SPC_*.osw) is what plays, with a skin as without one.
 #include <atomic>
 #include <deque>
 #include <map>
@@ -39,7 +40,9 @@ namespace {
 
 using game::Field;
 
-constexpr int kFirstBank = 147, kFirstLine = 2000, kPerBank = 200, kBanks = 400;  // SND_BANK_SCRIPT_FIRST on
+// SND_BANK_SCRIPT_FIRST on: the 218 banks of SCRIPT.osw (BankLkup.dat). With more of them the people's speech of the
+// banks 365-546 was taken for the story's, and the gangs' lines kept the name (16.12)
+constexpr int kFirstBank = 147, kFirstLine = 2000, kPerBank = 200, kBanks = 218;
 constexpr int kSpeechBanks = 1024, kSpeechSounds = 400;
 constexpr uint32_t kMaxLineBytes = 4u << 20;
 const std::string kVoices = "assets/coop/voices/";
@@ -62,6 +65,7 @@ void* (*GetPed)(int) = nullptr;
 void** g_infos = nullptr;
 const bool* g_csRunning = nullptr;   // CCutsceneMgr::ms_running
 bool g_namesPack = false;            // the APK has the others' lines without the name
+bool g_ownLines = false, g_ownSpeech = false;  // the story's lines, the people's speech are the player's own files
 std::deque<std::u16string> g_shown;  // lines shown without the name: CMessages keeps the pointer
 
 int VoiceOf(void* ped) {
@@ -84,6 +88,7 @@ const apk::Entry* Stored(const std::string& name) {
 // our file for that sound, null: the game's own (the loader thread)
 const apk::Entry* Ours(int bank, int sound) {
     if (bank >= kFirstBank && bank < kFirstBank + kBanks && sound >= 0 && sound < kPerBank) {
+        if (g_ownLines) return nullptr;
         int id = kFirstLine + kPerBank * (bank - kFirstBank) + sound;
         bool hosts;
         {
@@ -95,7 +100,7 @@ const apk::Entry* Ours(int bank, int sound) {
         if (const apk::Entry* e = Stored((voice == WOMAN ? "female/lines/" : "male/lines/") + std::to_string(id) + ".mp3")) return e;
         return Stored("names/" + std::to_string(id) + ".mp3");
     }
-    if (g_ourVoice.load() == CJ_VOICE || bank < 0 || bank >= kSpeechBanks || sound < 0 || sound >= kSpeechSounds) return nullptr;
+    if (g_ownSpeech || g_ourVoice.load() == CJ_VOICE || bank < 0 || bank >= kSpeechBanks || sound < 0 || sound >= kSpeechSounds) return nullptr;
     return Stored("speech/" + std::to_string(((uint32_t)bank << 16) | (uint32_t)sound) + ".mp3");
 }
 
@@ -165,7 +170,12 @@ void InstallLines() {
     g_voices = &stored;
     size_t files = stored.size();
     auto names = stored.lower_bound("names/");
-    g_namesPack = names != stored.end() && names->first.compare(0, 6, "names/") == 0;
+    g_ownLines = apk::PlayerHas("audio/sfx/script.osw");
+    for (const char* bank : {"ea", "fa", "ga", "na", "pa"})
+        g_ownSpeech |= apk::PlayerHas((std::string("audio/sfx/spc_") + bank + ".osw").c_str());
+    if (g_ownLines || g_ownSpeech)
+        LOGI("Skins: the player's own %s: no skin voice there", !g_ownSpeech ? "story lines" : g_ownLines ? "story lines and speech" : "speech");
+    g_namesPack = !g_ownLines && names != stored.end() && names->first.compare(0, 6, "names/") == 0;
     if (!FindPlayerPed || !GetPed || !g_infos || !files ||
         !game::Hook("_ZN13CAEMP3Decoder16DecodeEntireFileEPhjPjS1_S1_S1_", (void*)H_decode, (void**)&o_decode) ||
         !game::Hook("_ZN8LoadTask12TryLoadSoundEiR9SoundData", (void*)H_tryLoad, (void**)&o_tryLoad)) {

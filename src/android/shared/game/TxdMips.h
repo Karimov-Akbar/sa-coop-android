@@ -100,4 +100,40 @@ inline int CutOddMips(std::vector<uint8_t>& b) {
     return cut;
 }
 
+// A D3D9 texture of X8R8G8B8 (D3DFMT 22) made opaque (06.12.2026): Direct3D on a PC never reads its fourth byte, but
+// _rwOpenGLNativeTextureReadD3D9 (REA) gives formats 21 and 22 alike an 8888 raster with alpha and keeps that byte as the
+// alpha, only swapping red and blue. A file with noughts there (GANGRL3, WFYST, WMYMOUN of the beta pack and others) was
+// see-through on the phone, the body gone or in holes. Every level's fourth byte becomes 255, as a PC sees it; the
+// sizes stay. In place; the number of textures changed comes back.
+inline int OpaqueX8(std::vector<uint8_t>& b) {
+    using detail::U32;
+    constexpr uint32_t kDictionary = 0x16, kNative = 0x15, kStruct = 0x01, kX8R8G8B8 = 22;
+    constexpr size_t kHeader = 88;
+    if (b.size() < 12 || U32(b, 0) != kDictionary) return 0;
+    size_t dictEnd = 12 + (size_t)U32(b, 4);
+    if (dictEnd > b.size()) return 0;
+    int made = 0;
+    for (size_t pos = 12; pos + 12 <= dictEnd;) {
+        size_t end = pos + 12 + (size_t)U32(b, pos + 4);
+        if (end > dictEnd || end < pos + 12) break;
+        size_t s = pos + 24;
+        size_t sEnd = s <= end && U32(b, pos) == kNative && U32(b, pos + 12) == kStruct ? s + (size_t)U32(b, pos + 16) : 0;
+        if (sEnd <= end && sEnd >= s + kHeader && U32(b, s) == 9 && U32(b, s + 76) == kX8R8G8B8) {
+            bool changed = false;
+            size_t at = s + kHeader;
+            for (int i = 0; i < b[s + 85] && at + 4 <= sEnd && at + 4 + (size_t)U32(b, at) <= sEnd; ++i) {
+                size_t levelEnd = at + 4 + (size_t)U32(b, at);
+                for (size_t p = at + 4 + 3; p < levelEnd; p += 4) {
+                    changed |= b[p] != 0xFF;
+                    b[p] = 0xFF;
+                }
+                at = levelEnd;
+            }
+            made += changed;
+        }
+        pos = end;
+    }
+    return made;
+}
+
 }  // namespace coop::game::txd

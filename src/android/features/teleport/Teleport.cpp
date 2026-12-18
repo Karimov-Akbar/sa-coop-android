@@ -77,7 +77,7 @@ bool Allowed(uint8_t who, bool bring) {
             return false;
         }
     }
-    if (bring && Field<int8_t>(me, 0x4B) != 0) {  // CEntity::m_nAreaCode
+    if (bring && game::PlayerArea(me) != 0) {  // CEntity::m_nAreaCode, or the interior a script shows
         chat::Add(TR("Нельзя позвать напарника к себе, пока вы в здании.",
                      "You cannot bring your partner over while you are inside a building."), kRed);
         return false;

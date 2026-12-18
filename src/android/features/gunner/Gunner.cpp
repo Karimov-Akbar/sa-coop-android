@@ -205,10 +205,15 @@ void GunnerOn(void* me, int car, bool ownCar) {
     g.on = true;
     g.onGunCar = ownCar;
     Send(true, v, o, side, g.range, g.weapon);
-    chat::Add(ownCar ? TR("Вы стрелок на машине напарников. Кнопка «Слезть» снимет вас.",
-                          "You are a gunner on the partners' car. The button \"Get off\" takes you off.")
-                     : TR("Вы второй стрелок рядом с хостом. Кнопка «Слезть» снимет вас.",
-                          "You are the second gunner next to the host. The button \"Get off\" takes you off."),
+    // "Catalyst" (no gun): the box to throw, as the PC says it (10.12: "second gunner" told the partner nothing of it)
+    chat::Add(ownCar        ? TR("Вы стрелок на машине напарников. Кнопка «Слезть» снимет вас.",
+                                 "You are a gunner on the partners' car. The button \"Get off\" takes you off.")
+              : !g.weapon   ? TR("Вы на поезде рядом с хостом. Зажмите кнопку броска и отпустите, чтобы бросить ящик Райдеру. "
+                                 "Кнопка «Слезть» снимет вас.",
+                                 "You are on the train next to the host. Hold the throw button and let go to throw a box to "
+                                 "Ryder. The button \"Get off\" takes you off.")
+                            : TR("Вы второй стрелок рядом с хостом. Кнопка «Слезть» снимет вас.",
+                                 "You are the second gunner next to the host. The button \"Get off\" takes you off."),
               kSystem);
     LOGI("Second gunner: on the %s at %.2f,%.2f,%.2f side %d, weapon %d", ownCar ? "partners' car" : "host's vehicle", o.x, o.y, o.z,
          side, g.weapon);
@@ -403,9 +408,11 @@ void Update() {
         void* on = Field<void*>(me, kAttachedTo);
         bool wreck = g.onGunCar && on && (Field<uint8_t>(on, 0x5A) >> 3) == 5;  // STATUS_WRECKED: a new one comes
         if (!on || wreck || !alive || !g.want || !HostMissionRuns()) return GunnerDown(me, false);
-        if (!g.weapon) {  // "Catalyst": held powers the throw up, the release throws, as the mission does for the host (2 a frame)
+        // "Catalyst": held powers the throw up, the release throws over 20, as the mission does for the host: RYDER3 adds
+        // 124@ = 5 a frame (the PC's 10.12, #191: at 2 a short press threw nothing)
+        if (!g.weapon) {
             if (g.throwDown) {
-                g.power = std::min(g.power + 2.0f, 100.0f);
+                g.power = std::min(g.power + 5.0f, 100.0f);
             } else {
                 if (g.power > 20.0f) Throw(g.power);
                 g.power = 0.0f;

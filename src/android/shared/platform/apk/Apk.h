@@ -12,14 +12,23 @@ namespace coop::apk {
 struct Entry {
     uint64_t offset = 0;  // its data in base.apk
     uint32_t size = 0;
+    std::string file;     // not empty: a file of its own (the data the launcher downloaded), not a part of base.apk
 };
 
 // The stored entries under that folder of the APK ("assets/coop/skinpacks/"), by the rest of their names in lower case.
+// A small APK holds none of them: then the files of the same folder the launcher downloaded (files/packs/game/<folder>
+// in the app's own storage, src/android-launcher GameData and src/android-loader).
 // Read once; empty when the APK is not found or has none. Any thread; the map stays as it is, and Read may be called from
 // any thread once the APK was opened by a first Stored.
 const std::map<std::string, Entry>& Stored(const std::string& folder);
 bool Read(const Entry& e, std::vector<uint8_t>& out);
 // n bytes of it from `at` (a big entry read a piece at a time: anim/cuts.img); false past its end
 bool ReadAt(const Entry& e, uint64_t at, void* to, size_t n);
+
+// The game's file `name` ("audio/sfx/script.osw") comes from the player's folder, not from the APK (the loader's answer,
+// src/android-loader player-files; false with a loader that knows no such folder).
+bool PlayerHas(const char* name);
+// The game has got to its menu or world: the loader's mark of a first start with a graphics mod goes
+void PlayerRan();
 
 }  // namespace coop::apk

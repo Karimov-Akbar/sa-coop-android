@@ -1,6 +1,8 @@
 #pragma once
 // coop.ini of the phone, in Android/data/<package>/files/coop: what the player typed in the menu stays for the next game.
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 
 namespace coop {
@@ -18,6 +20,9 @@ struct Config {
     bool english = false;
     bool gps = true;  // [game] gps: the road route to the map target on the radar while driving (the PC's)
     bool skygfx = true;  // [skygfx] enabled: SkyGFX Mobile of the APK in part (features/skygfx), from the next start
+    // [skygfx] filter: its colour filter, 0 the phone game's own, 1 as on the PS2, 2 as on the PC, 3 none; -1 not chosen
+    // yet (the PS2's, or what SkyGFX's own ini says)
+    int skygfxFilter = -1;
     // [game] partner_arrow: the other players on the radar and the map as arrows turned with their heading (the PC's)
     bool partnerArrow = true;
     bool partnerBlip = true;  // [game] partner_blip: the other players' marks on the radar and the map (the PC's)
@@ -29,6 +34,11 @@ struct Config {
     bool voiceEnabled = true;
     float voiceVolume = 1.0f, micGain = 1.0f;
     int voiceProximity = 1;
+    // [voice] volumes, muted (the PC's format): each other player's voice by its nickname, "Nick:70,Other:150" in percent of
+    // voiceVolume (0-200, 100 for one not there), and the nicknames not heard, "Nick2,Nick3" (its volume is kept). A
+    // nickname has no ':' or ',' (SanitizeNickname)
+    std::map<std::string, int> voiceVolumes;
+    std::set<std::string> voiceMuted;
     // [player] skin: the game's person our CJ wears (the skins window, the PC's F4), 0 CJ himself; a skin of the packs or
     // an own one is kept there as the PC keeps it, "<key>.dff" (skinFile, skin 0 then)
     int skin = 0;
@@ -40,6 +50,12 @@ struct Config {
     float chatSize = 1.0f;
     // [chat] keyboard: 1 the mod's own, drawn as the mobile SA-MP and CRMP clients' (chat/Keyboard), 0 the phone's (ChatBar)
     bool chatKeyboard = true;
+    // [lobby] public: the phone's hosted game is in the list of open games (the launchers' and the SA:COOP window's),
+    // as the PC's F9 checkbox; off by default, as there
+    bool lobbyPublic = false;
+    // [net] last_*: the game this phone joined last, for «Вернуться к <host>» of the SA:COOP window (the PC's)
+    std::string lastHost, lastJoin, lastPassword;
+    uint16_t lastPort = 7788;
 
     void Load(const std::string& folder);
     void Save() const;

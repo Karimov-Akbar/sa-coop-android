@@ -180,7 +180,7 @@ void Draw() {
     if (g_kind == ALL_VEHICLES) {  // over the whole screen, its own way back
         bool back = DrawShowroom(cheats::Blocked());
         EndFrame();
-        if (back) anims::PreviewHide(), g_kind = g_before;  // the vehicle and the pictures go out of memory with it
+        if (back) anims::PreviewHide(), g_kind = g_before;  // the vehicle goes out of memory with it (the pictures stay: KeptPicture)
         return;
     }
     float SW = ui::ScreenW(), SH = ui::ScreenH(), s = SH / 1080.0f;

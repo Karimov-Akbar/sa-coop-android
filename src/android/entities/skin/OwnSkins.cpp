@@ -33,6 +33,7 @@
 
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
+#include "entities/skin/SkinWeights.h"
 #include "shared/game/TxdMips.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
@@ -337,6 +338,9 @@ std::string ChunkTrouble(const std::vector<uint8_t>& b) {
     bool whole = walk(0, b.size(), [&](uint32_t type, size_t from, size_t to) {
         if (type != 0x10) return true;  // rwID_CLUMP: the first is read
         trouble.clear();
+        // its own struct is read as its 12 bytes whatever its size says (RpClumpStreamRead 0x748944, as the PC's): a skin
+        // of 14.12 with 0x0100000C there, which the game reads well, was "broken" here
+        if (to - from >= 24 && at32(from) == 1) from += 24;  // rwID_STRUCT
         bool inside = walk(from, to, [&](uint32_t t, size_t f, size_t e) {
             bool ok = t != 3 || walk(f, e, [&](uint32_t et, size_t, size_t) {  // rwID_EXTENSION
                 if (et == 0x253F2FA) trouble = "collision";              // rwID_COLLISIONPLUGIN
@@ -465,10 +469,14 @@ bool Load(const std::string& key, Own& o, std::string& why) {
         return why = TR("Текстуры этого скина не подходят телефону.", "This skin's textures do not fit the phone."), false;
     }
     if (cut > 0) LOGD("Own skin %s: the mip levels of %d DXT textures cut", key.c_str(), cut);
+    // X8R8G8B8 the game would take the fourth byte of for alpha (shared/game/TxdMips.h, 06.12)
+    if (int x = game::txd::OpaqueX8(txd)) LOGD("Own skin %s: %d X8R8G8B8 textures made opaque", key.c_str(), x);
     if (std::string trouble = ChunkTrouble(dff); !trouble.empty()) {
         LOGW("Own skin %s: not a person's (%s)", key.c_str(), trouble.c_str());
         return why = TR("Это не скин персонажа.", "This is not a person's skin."), false;
     }
+    if (int mended = MendWeights(dff))  // a spike out of an arm otherwise (11.12 on the PC: the packs are the same files)
+        LOGI("Own skin %s: %d vertices whose weights did not add up to 1 mended", key.c_str(), mended);
     if (o.model < 0 && (o.model = FreeModel()) < 0) return why = TR("В игре нет свободных номеров моделей.", "The game has no free model numbers."), false;
     if (o.txd < 0) {
         if (!TxdRoom()) return why = TR("В игре нет места для текстур.", "The game has no room for textures."), false;
