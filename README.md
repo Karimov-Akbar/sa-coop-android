@@ -244,7 +244,13 @@ stop the world.
 
 ## Installation
 
-You need a 64-bit phone (arm64-v8a) with Android 9 or newer.
+You need a 64-bit phone (arm64-v8a) with Android 9 or newer. An older SA:COOP updates over, and the saves stay.
+
+The small way: download `SA-COOP-Android-Launcher-<version>.apk` (about 65 MB) from the same release and install it. The
+launcher downloads the game by itself, about 2.8 GB, and goes on from the same place after a break. It needs about 3.5 GB
+of free space. Steps 2 to 4 below are the same for it.
+
+The whole game in one file:
 
 1. Download `SA-COOP-Android-<version>.zip` from the [latest release](https://github.com/Karimov-Akbar/sa-coop-android/releases/latest) and unpack it with
    the phone's file manager or ZArchiver. Inside is one APK: GTA San Andreas for Android 2.11.311 with SA:COOP, the
@@ -257,7 +263,7 @@ You need a 64-bit phone (arm64-v8a) with Android 9 or newer.
    `Android/data/com.rockstargames.gtasa/files`. The APK is signed with another key and does not install over the
    game, and removing the game removes that folder.
 3. Remove the game, install the APK and put the saves back.
-4. Start the game. The SA:COOP tile in the main menu opens the mod's window, and in the game it is the SA:COOP button
+4. Open SA:COOP. The launcher comes first, and it starts the game. The SA:COOP tile in the main menu opens the mod's window, and in the game it is the SA:COOP button
    at the top. Enter your nickname.
 
 <p align="center"><img src="docs/images/menu.jpg" alt="The game's main menu on the phone with the SA:COOP tile"></p>

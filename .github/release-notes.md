@@ -36,9 +36,11 @@
 ## Установка
 
 - Нужен 64-битный телефон с Android 9 или новее.
-- Скачайте архив `SA-COOP-Android-0.3.6.zip` и распакуйте его файловым менеджером телефона или ZArchiver. Внутри `SA-COOP Android 0.3.6.apk`. Нужно около 5 ГБ свободного места.
+- **Способ 1, лаунчер.** Скачайте `SA-COOP-Android-Launcher-0.3.6.apk` (65 МБ) и установите его. Игру он скачает сам, это 2,8 ГБ. Если связь оборвётся, скачивание продолжится с того же места. Нужно около 3,5 ГБ свободного места.
+- **Способ 2, всё сразу.** Скачайте архив `SA-COOP-Android-0.3.6.zip` (2 ГБ) и распакуйте его файловым менеджером телефона или ZArchiver. Внутри `SA-COOP Android 0.3.6.apk`, лаунчер и игра уже в нём. Нужно около 5 ГБ свободного места. Если с первым способом что-то не так, выбирайте этот.
+- Файлы `libcoop.so`, `mod.list` и `data.list` скачивать не нужно, их берёт сам лаунчер.
 - Ошибка распаковки («Ошибка в данных», «Неверная контрольная сумма») значит, что архив испортился при скачивании. Архив в релизе цел. Удалите скачанный файл и скачайте заново другим браузером, без VPN и ускорителей загрузки. Если не выходит, скачайте архив на компьютер, распакуйте его в 7-Zip и перенесите APK на телефон по кабелю.
-- SA:COOP 0.3.5 и тестовые APK обновляются этим APK поверх, сохранения остаются. Дальше мод обновляется сам из лаунчера.
+- SA:COOP 0.3.5 и тестовые APK обновляются любым из двух APK поверх, сохранения остаются. Дальше мод обновляется сам из лаунчера.
 - Если стоит игра не из SA:COOP, скопируйте сохранения: файлы `GTASAsf*.b` из `Android/data/com.rockstargames.gtasa/files`. Удалите игру, установите APK и верните сохранения.
 - При первом запуске лаунчер просит разрешение на уведомления. Разрешите его, иначе свёрнутая игра может потерять связь.
 - Файлы игры, которые вы сами положили в `Android/data/com.rockstargames.gtasa/files` (папки `texdb`, `models`, `data` и другие), теперь идут в игру. Выключить их можно в лаунчере: «Настройки», «Графика», «Моды графики», строка «Из папки files».
@@ -84,9 +86,11 @@ The port of SA:COOP to GTA San Andreas for Android. Phones play together with co
 ### Installation
 
 - You need a 64-bit phone with Android 9 or newer.
-- Download `SA-COOP-Android-0.3.6.zip` and unpack it with the phone's file manager or ZArchiver. Inside is `SA-COOP Android 0.3.6.apk`. About 5 GB of free space is needed.
+- **Way 1, the launcher.** Download `SA-COOP-Android-Launcher-0.3.6.apk` (65 MB) and install it. It downloads the game by itself, 2.8 GB. If the connection breaks off, the download goes on from the same place. About 3.5 GB of free space is needed.
+- **Way 2, everything at once.** Download `SA-COOP-Android-0.3.6.zip` (2 GB) and unpack it with the phone's file manager or ZArchiver. Inside is `SA-COOP Android 0.3.6.apk`, with the launcher and the game already in it. About 5 GB of free space is needed. If something is wrong with the first way, choose this one.
+- There is no need to download `libcoop.so`, `mod.list` and `data.list`: the launcher takes them by itself.
 - An unpacking error ("Data error", "Checksum error") means the archive was damaged while it downloaded. The archive in the release is whole. Delete the downloaded file and download it again in another browser, without a VPN or a download accelerator. If that does not help, download the archive on a computer, unpack it with 7-Zip and copy the APK to the phone by cable.
-- SA:COOP 0.3.5 and the test APKs update over to this APK, and the saves stay. After that the launcher updates the mod by itself.
+- SA:COOP 0.3.5 and the test APKs update over to either APK, and the saves stay. After that the launcher updates the mod by itself.
 - If the game you have is not from SA:COOP, copy your saves, the `GTASAsf*.b` files from `Android/data/com.rockstargames.gtasa/files`. Remove the game, install the APK and put the saves back.
 - At the first start the launcher asks to allow notifications. Allow them, or a minimised game may lose its connection.
 - Game files you put into `Android/data/com.rockstargames.gtasa/files` yourself (the `texdb`, `models`, `data` folders and others) now go into the game. They can be switched off in the launcher: "Settings", "Picture", "Graphics mods", the "Files folder" line.
