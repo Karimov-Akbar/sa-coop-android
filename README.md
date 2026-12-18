@@ -153,9 +153,12 @@ along and help, and gets the same money at its end. Pool for two works with a ph
 
 Typed cheat codes do not work in this build of the game, so the SA:COOP window has "Cheats": every cheat of the game
 by sections, each by a tap. Cheats for the weather, traffic and pedestrians work for everyone, and the host can
-forbid cheats to the partners. The "All vehicles" tab is a full-screen showroom: every vehicle of the game by kind, a
+forbid cheats to everyone, the host too. The "All vehicles" tab is a full-screen showroom: every vehicle of the game by kind, a
 turning model on a studio floor, a strip of pictures, the model's colours, its mass and top speed. "Put down" puts the
 vehicle in front of you in the chosen colour.
+
+The map of the pause menu has a "Teleport to the marker" button: put a marker and tap it. A driver goes with the vehicle.
+It is a cheat too, so it does not work while the host forbids cheats.
 
 <p align="center">
   <img src="docs/images/showroom.gif" width="49%" alt="The showroom on the phone: cars on a studio floor, the colours, the strip of pictures and the car's data">
@@ -165,12 +168,69 @@ vehicle in front of you in the chosen colour.
 ### SkyGFX
 
 The APK carries SkyGFX Mobile by RusJJ, which was made for the game's version 2.10. The mod fits part of it to
-2.11.311: the weather, the post effects, reflections, coronas, the sun and its glare, the aiming markers and the
-water's colour. Its shaders, vehicle and building pipelines, colour filter, moon, headlights and mirror do not run
-here. "SkyGFX: on / off" at the bottom of the SA:COOP window in the main menu turns it on and off from the next start.
-If the game crashes while SkyGFX starts, the next start goes without it.
+2.11.311: the colour filter, the weather, the post effects, reflections, coronas, the sun and its glare, the aiming
+markers and the water's colour. Its vehicle and building pipelines, moon, headlights and mirror do not run here.
+"SkyGFX: on / off" at the bottom of the SA:COOP window in the main menu turns it on and off from the next start. If the
+game crashes while SkyGFX starts, the next start goes without it.
+
+"Colours" beside it chooses the colour filter: as on the PS2 (what you start with), as on the PC, as in the phone's game,
+or none. It changes at once. While you play offline the button is in the game as well, at the bottom of the SA:COOP
+window. Both settings are in the launcher too, under "Picture".
 
 <p align="center"><img src="docs/images/skygfx.jpg" alt="CJ at sunset in Los Santos with SkyGFX on, police cars behind him"></p>
+
+### Textures as on the PC
+
+In some places the phone version shows the wrong picture: white patches instead of the Sandking's stickers, cranes and
+barrels full of holes, bridges without their trusses. The port shows the PC version's picture there.
+
+### Other AML mods
+
+AML mods made for the game's version 2.10 (64-bit) start here too. Put the mod's 64-bit file (its name often ends in
+64) into `Android/data/com.rockstargames.gtasa/mods`. The `mods` folder appears after the game's first start. The
+game's functions and variables such a mod names come from 2.11.311, so a mod that only hooks them works. Changes a mod
+makes inside the game's code were made for 2.10 and are left out here: such a mod works in part, and a message at the
+start names it. What each mod got is written to `coop.log`. 32-bit mods do not run, and CLEO for AML has no 64-bit
+build.
+
+Three popular mods are fitted to this version in full and come inside the APK: SAUtils, GPS and MoreSettings. If
+your `mods` folder has one of them made for 2.10, the game puts the fitted one in its place at the start, and your
+file stays there with the ending `.2.10.bak`. Players without these mods get nothing new. With GPS installed, GPS
+draws the way to your map target and your mission, and SA:COOP draws only the other routes. Their sources and
+licences are in `third_party/mods`.
+
+### Graphics mods
+
+You can add PC Assets, other textures, models and sounds in the launcher. The mods themselves are not in the APK. Everyone
+downloads their own.
+
+1. Download a mod and unpack it on the phone.
+2. In the launcher open "Settings", "Picture", "Graphics mods" and tap "Add".
+3. Choose the folder where `texdb`, `models`, `data` or `audio` are. The launcher copies it to the game and turns the mod
+   on. You can delete the download then.
+
+Several mods can be on at once. If two mods change the same things, the one higher in the list works. The launcher tells
+you which one to turn off. You can remove a mod there too. Only you see and hear the mods.
+
+If the game does not start with a new mod, open SA:COOP again. The launcher turns that mod off and tells you. This happens
+with mods made for older versions of the game. The launcher does not add a broken archive of models: download such a mod
+again.
+
+With a cable and a PC you can also put a mod there yourself, into
+`Android/data/com.rockstargames.gtasa/files/graphics/<the mod's name>`. If a mod's folders are right in `files`, they work
+too. In the list they are "Files folder".
+
+- A file is replaced whole. The cars and the weapons are inside `texdb/gta3.img`, so a mod of `.dff` and `.txd` files
+  alone does not go in by itself: it takes the whole `gta3.img` with them inside.
+- The game's script (`data/script`) is not taken from mods: SA:COOP is built on it.
+- A set of textures (`texdb/gta3` and the others) is taken whole. It needs its `.txt` list and the `.dat` and `.tmb`
+  files for your phone's video chip: `dxt` for Adreno (every Snapdragon), `etc` for Mali, `pvr` for PowerVR. Without them
+  the game's textures stay. Files with the word `rename` in place of the format, as in PC Assets, suit every phone. There
+  is no need to rename them.
+- If a mod replaced the files with speech, the skins' voices are not heard in the same places.
+- Files from `data` are best changed for every player alike: the cars, the weapons and the map depend on them.
+- If the game crashes with a mod later, turn it off in the launcher. What was replaced is listed in `sacoop-loader.log`,
+  and that file goes into "Collect logs" too.
 
 ### Everything else
 
@@ -178,8 +238,9 @@ A tap on the chat lines opens the chat with the mod's own keyboard, as on mobile
 button is the voice chat, and the farther away the partner is, the quieter they sound. A waypoint one player sets on
 the map shows up on the other players' radar, and a house one player buys appears for everyone. Above the partner's
 head you see their nickname, health, armour, weapon and wanted stars. The players list in the SA:COOP window shows
-everyone's money and has buttons to give money and weapons and for /tp and /tphere. While you play online, the
-game's pause menu does not stop the world.
+everyone's money and has buttons to give money and weapons and for /tp and /tphere. The speaker button by a nickname
+changes that player's voice volume or mutes them, for you alone. While you play online, the game's pause menu does not
+stop the world.
 
 ## Installation
 
@@ -249,12 +310,14 @@ The settings are in `Android/data/com.rockstargames.gtasa/files/coop/coop.ini`. 
 phone's own keyboard, `lines` and `size` change the chat. `[voice] proximity = 2` makes a partner farther than 60 m or
 in another interior not heard at all. In `[game]`, `partner_blip = 0` hides the partner's radar mark, `name_tags = 0`
 the name over their head, `gps = 0` the road route on the radar, and `no_pause_menu = 0` lets the pause menu stop the
-world again. `[skygfx] enabled = 0` turns SkyGFX off.
+world again. `[skygfx] enabled = 0` turns SkyGFX off and `filter` chooses its colours: 0 as in the phone's game, 1 as on
+the PS2, 2 as on the PC, 3 none. `[files] replace = 0` turns off the game files
+put right into `files`.
 
 ## Limitations
 
-- Only GTA San Andreas for Android 2.11.311, 64-bit, is supported. AML mods made for the versions 2.00 and 2.10 look
-  for that game's library and do not start in 2.11.311. SkyGFX runs because the mod fits it to this version.
+- Only GTA San Andreas for Android 2.11.311, 64-bit, is supported. AML mods made for 2.10 work as far as their
+  changes fit this version (see "Other AML mods"). Mods for 2.00 are 32-bit and do not start.
 - The phone and PC versions of the game have different story scripts, and their saves do not load in each other.
 - Small differences of the two games' own rules stay: on the phone fists and melee weapons reach a little farther,
   the minigun fires faster, and planes and helicopters are steadier.
@@ -264,8 +327,10 @@ world again. `[skygfx] enabled = 0` turns SkyGFX off.
   start over.
 - The Ammu-Nation clerk, the shooting range's shooters, the casino dealers and other people that shop and activity
   scripts place are made by each game for its own player. Different players may see them looking different.
-- If the host and the partner are both behind a "symmetric" NAT (common with mobile internet), the invite code cannot
-  connect them without a relay. A phone host turns the relay on with the `turn` line in `[server]` of `coop.ini`.
+- If no way to the host opens directly (both behind a "symmetric" NAT, common with mobile internet, or a network that
+  keeps the host's packets out), the game goes through ZeroTier's servers by itself: ZeroTier is built into the mod,
+  there is nothing to install. A host of version 0.3.5 has no ZeroTier inside. Then only a relay helps: a phone host
+  turns it on with the `turn` line in `[server]` of `coop.ini`.
 
 ## Bugs and ideas
 
@@ -326,6 +391,8 @@ inside and why it is built this way is described in [docs/ARCHITECTURE.md](docs/
 ## Third-party code
 
 - [ENet](http://enet.bespin.org) (MIT license): network transport, `third_party/enet`.
+- The core of [ZeroTier One](https://github.com/zerotier/ZeroTierOne) 1.16.2 (Mozilla Public License 2.0): the way to
+  the host through ZeroTier's servers, `third_party/zerotier`. The APK carries its license in `assets/coop/licenses`.
 - [AML, AndroidModLoader](https://github.com/RusJJ/AndroidModLoader) by RusJJ (MIT license): the mod loader the
   patcher puts into the APK, its headers in `third_party/aml`.
 - SkyGFX Mobile by RusJJ (beta 0.4): the patcher puts it into the APK as it is, and the mod fits part of it to
@@ -358,8 +425,8 @@ inside and why it is built this way is described in [docs/ARCHITECTURE.md](docs/
 
 ## License
 
-The SA:COOP code is released under the MIT license (see [LICENSE](LICENSE)). ENet and AML have their own licenses,
-and SkyGFX Mobile belongs to its author.
+The SA:COOP code is released under the MIT license (see [LICENSE](LICENSE)). ENet, AML and ZeroTier have their own
+licenses, and SkyGFX Mobile belongs to its author.
 
 SA:COOP is not affiliated with Rockstar Games or Take-Two Interactive. You need your own copy of GTA San Andreas for
 Android, and the repository contains no game files.
