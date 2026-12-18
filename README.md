@@ -232,6 +232,18 @@ too. In the list they are "Files folder".
 - If the game crashes with a mod later, turn it off in the launcher. What was replaced is listed in `sacoop-loader.log`,
   and that file goes into "Collect logs" too.
 
+### The launcher
+
+SA:COOP opens with its own launcher, before the game. In it you start the game, host a game or join a friend, see the
+open games, change the settings (the graphics mods and the SkyGFX colours too), read every update of the mod and collect
+the logs for a bug report. It installs new versions of the mod by itself, without a new APK. The small APK's launcher
+also downloads the game, about 2.8 GB, and goes on from the same place after a break.
+
+<p align="center">
+  <img src="docs/images/launcher.jpg" width="49%" alt="The launcher's main screen on the phone: what is new in the latest version, the mod's state and Start the game">
+  <img src="docs/images/launcher-download.jpg" width="49%" alt="The launcher downloads the game: 1.6 of 2.8 GB, the file check and the download that goes on after a break">
+</p>
+
 ### Everything else
 
 A tap on the chat lines opens the chat with the mod's own keyboard, as on mobile SA-MP servers. The round microphone
