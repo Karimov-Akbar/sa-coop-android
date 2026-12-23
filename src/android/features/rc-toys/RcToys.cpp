@@ -212,8 +212,9 @@ void GiveTurret(void* me) {
     Cmd(0x0858).I(0).F(270.0f).F(300.0f).Run();       // SET_HEADING_FOR_ATTACHED_PLAYER, as zero1
     Cmd(0x02AB).I(h).I(1).I(1).I(1).I(1).I(1).Run();  // SET_CHAR_PROOFS: Berkley's planes bomb the roof
     g_own.out = g_own.turret = true;
-    chat::Add(TR("У вас свой пулемёт рядом с хостом. Сбивайте самолёты вместе с ним. Кнопка «Слезть» вернёт вас на место.",
-                 "You have a minigun of your own next to the host. Shoot the planes down together. The button \"Get off\" takes you back."),
+    chat::Add(TR("У вас свой пулемёт рядом с хостом. Сбивайте самолёты вместе. Нажмите кнопку с человечком, чтобы вернуться.",
+                 "You have your own minigun next to the host. Shoot down the planes together. Press the button with the little man to go "
+                 "back."),
               kSystem);
     LOGI("Zero's mission: our turret at %.1f,%.1f,%.1f", at.x, at.y, at.z);
 }
@@ -242,12 +243,13 @@ void Launch(const CVector& at) {
     Cmd(0x04D6).I(0).Run();  // SET_ENABLE_RC_DETONATE_ON_CONTACT
     g_own.out = true;
     chat::Add(g_phase.model == kGoblin
-                  ? TR("У вас свой вертолёт на радиоуправлении с магнитом. Кнопка «Магнит» поднимает и сбрасывает бочки и доски. "
-                       "Кнопка «Слезть» вернёт вас к CJ.",
-                       "You have an RC helicopter of your own with a magnet. The button \"Magnet\" picks barrels and planks up and "
-                       "drops them. The button \"Get off\" takes you back to CJ.")
-                  : TR("У вас свой самолёт на радиоуправлении. Помогайте хосту сбивать цели. Кнопка «Слезть» вернёт вас к CJ.",
-                       "You have an RC plane of your own. Help the host shoot the targets. The button \"Get off\" takes you back to CJ."),
+                  ? TR("У вас свой вертолёт на радиоуправлении с магнитом. Кнопка с магнитом поднимает и сбрасывает бочки и доски. Нажмите "
+                       "кнопку с человечком, чтобы вернуться к CJ.",
+                       "You have your own RC helicopter with a magnet. The magnet button picks up and drops barrels and planks. Press the "
+                       "button with the little man to return to CJ.")
+                  : TR("У вас свой самолёт на радиоуправлении. Помогайте хосту сбивать цели. Нажмите кнопку с человечком, чтобы вернуться "
+                       "к CJ.",
+                       "You have your own RC plane. Help the host shoot the targets. Press the button with the little man to return to CJ."),
               kSystem);
     LOGI("Zero's mission: our toy (model %d, area %d) at %.1f,%.1f,%.1f", g_phase.model, g_phase.area, at.x, at.y, at.z);
 }

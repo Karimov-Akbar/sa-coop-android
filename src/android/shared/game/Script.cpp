@@ -57,6 +57,11 @@ void HookProcess(void* script) {
 }  // namespace
 
 void* CurrentScript() { return g_current; }
+
+static void* g_outside = nullptr;
+OutsideScript::OutsideScript(void* script) : m_current(g_current), m_outside(g_outside) { g_current = g_outside = script; }
+OutsideScript::~OutsideScript() { g_current = m_current, g_outside = m_outside; }
+bool IsOutside(const void* script) { return script && script == g_outside; }
 bool (*holdThread)(void* script) = nullptr;
 
 int g_ownDepth = 0;

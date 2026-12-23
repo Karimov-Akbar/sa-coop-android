@@ -277,7 +277,7 @@ void AskAboutCall(void* me) {
     LOGI("%s calls us to a mission start point", net::Net().PeerName(id).c_str());
     ui::AskYesNo(Format(TR("%s ждёт вас у маркера миссии", "%s is waiting for you at the mission marker"),
                         net::Net().PeerName(id).c_str()),
-                 "", TR("Переместиться", "Go there"), TR("Нет", "No"),
+                 "", TR("Переместиться", "Teleport"), TR("Нет", "No"),
                  [id](bool yes) {
                      g_callAsked = 0xFF;
                      void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
@@ -472,13 +472,14 @@ void Draw() {
         if (g_waitSent) {
             line = names.empty() ? std::string(TR("Ждём напарников", "Waiting for your partners"))
                                  : Format(TR("Ждём %s", "Waiting for %s"), names.c_str());
-            if (!g_waitAway.empty()) line += TR(". Начать сразу: кнопка справа", ". To start now: the button on the right");
+            if (!g_waitAway.empty()) line += TR(". Чтобы начать сразу, нажмите кнопку справа",
+                                                ". To start now, press the button on the right");
         } else {
             line = names.empty() ? std::string(TR("Ждём напарников у цели", "Waiting for your partners at the objective"))
                                  : Format(TR("Ждём %s у цели", "Waiting for %s at the objective"), names.c_str());
-            line += TR(". Не ждать: кнопка справа", ". Not to wait: the button on the right");
+            line += TR(". Чтобы не ждать, нажмите кнопку справа", ". To stop waiting, press the button on the right");
         }
-        float W = ui::ScreenW(), H = ui::ScreenH(), size = 0.032f, lh = ui::LineHeight(size);
+        float W = ui::ScreenW(), H = ui::ScreenH(), size = ui::Within(line, 0.032f, W * 0.6f), lh = ui::LineHeight(size);
         float w = ui::TextWidth(line, size) + lh, y = H * 0.18f;
         ui::Rect(W * 0.5f - w * 0.5f, y - lh * 0.3f, W * 0.5f + w * 0.5f, y + lh * 1.2f, 0xB0000000);
         ui::Reserve(W * 0.5f - w * 0.5f, y - lh * 0.3f, W * 0.5f + w * 0.5f, y + lh * 1.2f);

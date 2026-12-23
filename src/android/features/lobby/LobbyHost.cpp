@@ -66,7 +66,7 @@ void Announce() {
     lobby::Game g = g_session.game;
     g.players = Players();
     g.max = Cfg().maxPlayers;
-    g.language = Cfg().english ? "en" : "ru";
+    g.language = lobby::KnownLanguage(Cfg().lobbyLanguage) ? Cfg().lobbyLanguage : i18n::Code(i18n::Current());
     g.version = Format("%s/%u", COOP_VERSION_STR, (unsigned)kProtocolVersion);
     g.host = Cfg().nick;
     g.mission = g_mission;
@@ -119,8 +119,8 @@ void SendAnswer(const lobby::Ask& ask, bool yes) {
 // the front request in the box (called without g_mutex: the dialog may ask `still` at once); its answer comes on the
 // game's thread (the dialogs' answers run there)
 void AskFront(const lobby::Ask& ask) {
-    ui::AskYesNo("SA:COOP", Format(TR("%s просится в игру", "%s asks to join the game"), ask.nickname.c_str()),
-                 TR("Принять", "Let in"), TR("Отказать", "Refuse"),
+    ui::AskYesNo("SA:COOP", Format(TR("%s хочет войти в вашу игру", "%s wants to join your game"), ask.nickname.c_str()),
+                 TR("Принять", "Let in"), TR("Отказать", "Decline"),
                  [ask](bool yes) {
                      std::lock_guard<std::mutex> lock(g_mutex);
                      if (g_onScreen != ask.reply) return;
@@ -128,7 +128,8 @@ void AskFront(const lobby::Ask& ask) {
                      if (yes && NowMs() - g_shownAt < kAnswerAfterMs) return;  // too soon: the box comes again
                      if (!g_hub) return;
                      SendAnswer(ask, yes);
-                     if (yes) chat::Add(Format(TR("%s получил код и сейчас войдёт.", "%s got the code and joins now."), ask.nickname.c_str()),
+                     if (yes) chat::Add(Format(TR("Игрок %s получил код и сейчас войдёт.",
+                                                  "%s has the code and is joining now."), ask.nickname.c_str()),
                                         0xFFC8C8C8);
                      if (!g_asks.empty() && g_asks.front().ask.reply == ask.reply) g_asks.pop_front();
                  },

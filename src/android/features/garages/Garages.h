@@ -22,10 +22,16 @@
 // 1 open, 2 shutting, 3 opening, 4 open and waiting), the flags 0x52 (0x02 inactive, 0x08 the door opens up, 0x40 its
 // door shut). CGarage::Update is called through the PLT (CGarages::Update, each garage). Game thread.
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace coop::garages {
 
 void Install();
+// The host's garages by name in its world's order. A garage's number in the messages is the host's: a mod that names two
+// more of a map file's garages gives the host 52 with the new ones amid the rest, and every later number was another garage
+// here (23.12). None (a phone host sends no save): the numbers are the same.
+void TakeHostNames(std::vector<std::string> names);
 void OnPeerJoin();               // our doors and the stores' counts go out again
 void OnPeerLeave(uint8_t id);    // its doors are its no more
 void Clear();                    // the session ended

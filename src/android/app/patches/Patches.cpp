@@ -1,5 +1,6 @@
 #include "app/patches/Patches.h"
 #include "app/patches/IdleWait.h"
+#include "app/patches/ScreenRate.h"
 #include "app/patches/ScriptGuard.h"
 
 #include <dlfcn.h>
@@ -592,6 +593,53 @@ bool H_loadPedTasks() {
     }
     return ok;
 }
+// The end of the cars' part of a save (REA 0x56669C, 0x566DA8) is the player's car, the kind of entity the camera follows
+// (CEntity::m_nType) with its handle for a car or a person, and the gravity gun's car. With no target at that moment
+// (TheCamera's m_pTargetEntity 0x938 is a reference: the car deleted, no frame of the camera since) CPools::SaveVehiclePool
+// leaves the kind out and LoadVehiclePool reads it anyway: from there on the load is four bytes off, takes the first
+// object's handle for the number of objects, 257, and falls in CObject's constructor on a model out of the garages' part
+// (20.12.2026: a partner whose own resume save was such could not join anybody, four falls of the same numbers). The player
+// is the target for the time of the save, as CCamera::CamControl takes them itself; a save made so before is read right:
+// what stands where the kind should be is the gravity gun's field.
+constexpr uintptr_t kTargetKindRead = 0x4E4;  // the return address of that read in LoadVehiclePool
+constexpr uint32_t kEntityKinds = 8;          // m_nType has 3 bits
+bool (*o_saveVehiclePool)() = nullptr;
+bool H_saveVehiclePool() {
+    static auto findPlayer = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
+    static auto* camera = (uint8_t*)game::Addr("TheCamera");
+    void* me = findPlayer ? findPlayer(-1) : nullptr;
+    void** target = camera ? (void**)(camera + 0x938) : nullptr;
+    bool lent = target && !*target && me;
+    if (lent) *target = me;
+    bool ok = o_saveVehiclePool();
+    if (lent) {
+        *target = nullptr;
+        LOGW("A save while the camera followed nothing: written as following our player (it could not have been loaded)");
+    }
+    return ok;
+}
+bool (*o_loadData)(void*, int) = nullptr;
+bool H_loadData(void* data, int size) {
+    static const uintptr_t kindRead = (uintptr_t)game::Addr("_ZN6CPools15LoadVehiclePoolEv") + kTargetKindRead;
+    static bool held = false;  // the four bytes read as the kind: the next field's
+    static uint32_t bytes = 0;
+    if (held && size == 4) {
+        held = false;
+        memcpy(data, &bytes, 4);
+        return true;
+    }
+    held = false;
+    bool ok = o_loadData(data, size);
+    if (ok && size == 4 && (uintptr_t)__builtin_return_address(0) == kindRead) {
+        memcpy(&bytes, data, 4);
+        if (bytes >= kEntityKinds) {
+            held = true;
+            memset(data, 0, 4);
+            LOGW("The save was made while the camera followed nothing: read past the place it left out");
+        }
+    }
+    return ok;
+}
 std::string CopiesFile(const char* saveFile) {
     std::string name = saveFile;
     size_t cut = name.find_last_of("/\\");
@@ -762,8 +810,47 @@ void H_initTextures() {}
 
 }  // namespace
 
+// The game's sound goes out by OpenAL Soft (libopenal.so, 1.22.2), which gives a device up for good once the phone's sound
+// service refuses it a buffer (handleDisconnect: the output taken away, the service restarted): silence until the game
+// starts anew (19.12, a player's "the audio cuts off at random times"; no log of it). alcResetDeviceSOFT takes a lost
+// device up again; the sounds that were playing are over, the next ones are heard.
+static void KeepSound() {
+    static uint64_t next = 0;
+    if (NowMs() < next) return;
+    next = NowMs() + 2000;
+    static void* al = dlopen("libopenal.so", RTLD_NOW | RTLD_NOLOAD);
+    static auto context = al ? (void* (*)())dlsym(al, "alcGetCurrentContext") : nullptr;
+    static auto deviceOf = al ? (void* (*)(void*))dlsym(al, "alcGetContextsDevice") : nullptr;
+    static auto get = al ? (void (*)(void*, int, int, int*))dlsym(al, "alcGetIntegerv") : nullptr;
+    static auto reset = al ? (char (*)(void*, const int*))dlsym(al, "alcResetDeviceSOFT") : nullptr;
+    if (!context || !deviceOf || !get || !reset) return;
+    void* ctx = context();
+    void* device = ctx ? deviceOf(ctx) : nullptr;
+    int connected = 1;
+    if (device) get(device, 0x313, 1, &connected);  // ALC_CONNECTED
+    // The device's clock goes by what the phone's service has taken. One that stands with the device not lost is another
+    // fall silent (20.12, all sound gone after a call, no trace in the log): told, not touched, as the output's own thread
+    // then waits for the service and the reset for that thread.
+    static auto get64 = (void (*)(void*, int, int, int64_t*))dlsym(al, "alcGetInteger64vSOFT");
+    static int64_t clock = -1;
+    static int still = 0;
+    int64_t now = 0;
+    if (device && connected && get64) {
+        get64(device, 0x1600, 1, &now);  // ALC_DEVICE_CLOCK_SOFT
+        still = now == clock ? still + 1 : 0;
+        clock = now;
+        if (still == 3) LOGW("Sound: the phone has not taken the game's sound for six seconds, the output is not lost");
+    }
+    if (connected) return;
+    bool back = reset(device, nullptr) != 0;
+    static int told = 0;
+    if (told++ < 20) LOGW("Sound: the game's output was lost, %s", back ? "taken up again" : "not back yet");
+}
+
 void Update() {
     BindIdleWait();
+    UpdateScreenRate();
+    KeepSound();
     RunUnderMenu();
     if (!g_dropAfterLoad.empty() || !g_noModelPeds.empty()) DropLoadedCopies();
     if (!g_inheritedFlagMs) return;
@@ -776,6 +863,50 @@ void Update() {
         LOGW("The loaded world kept the mission flag up with no script holding it: lowered");
     }
 }
+
+namespace {
+
+// The screen that moves the touch buttons (Settings, Controls; CAdjustableHUD). "Save" and "Cancel" both end it inside its
+// own Update (REA 0x3544B0): its destructor writes Adjustable.cfg, the object is freed, and then, unless the key 0 is
+// down, the old places of the buttons are written back into it: 300 bytes into memory that is somebody else's by then.
+// With the screen gone that question is answered "down". And the file is written without a look at whether it was opened
+// (OS_FileWrite reads a null's +8): one the game may not write (copied into the folder by a file manager) ended the game
+// there. 19.12, a tablet's game fell at "Save", with no log to tell which of the two it was.
+bool g_inLayout = false;
+void (*o_layoutUpdate)(void*) = nullptr;
+void H_layoutUpdate(void* hud) {
+    g_inLayout = true;
+    o_layoutUpdate(hud);
+    g_inLayout = false;
+}
+int (*o_keyState)(int) = nullptr;
+int H_keyState(int key) {
+    static auto** instance = (void**)game::Addr("_ZN14CAdjustableHUD11m_pInstanceE");
+    return g_inLayout && instance && !*instance ? 1 : o_keyState(key);
+}
+void (*o_layoutSave)(void*) = nullptr;
+void H_layoutSave(void* hud) {
+    static auto setFolder = game::Fn<void (*)()>("_ZN8CFileMgr17SetDirMyDocumentsEv");
+    static auto setDir = game::Fn<int (*)(const char*)>("_ZN8CFileMgr6SetDirEPKc");
+    static auto open = game::Fn<uintptr_t (*)(const char*)>("_ZN8CFileMgr18OpenFileForWritingEPKc");
+    static auto close = game::Fn<int (*)(uintptr_t)>("_ZN8CFileMgr9CloseFileEy");
+    static auto remove = game::Fn<int (*)(int, const char*)>("_Z13OS_FileDelete14OSFileDataAreaPKc");
+    constexpr const char* kFile = "Adjustable.cfg";
+    if (setFolder && setDir && open && close && remove) {
+        setFolder();
+        uintptr_t file = open(kFile);
+        if (!file) remove(1, kFile), file = open(kFile);  // 1: the player's files; the folder is ours whoever made the file
+        if (file) close(file);
+        setDir("");
+        if (!file) {
+            LOGW("The touch buttons' places are not saved: %s cannot be written", kFile);
+            return;
+        }
+    }
+    o_layoutSave(hud);
+}
+
+}  // namespace
 
 void Install() {
     {
@@ -798,6 +929,8 @@ void Install() {
     game::Hook("_ZN17CScriptsForBrains27StartNewStreamedScriptBrainEhP7CEntityh", (void*)H_brainStart, (void**)&o_brainStart);
     game::Hook("_ZN6CPools11SavePedPoolEv", (void*)H_savePedPool, (void**)&o_savePedPool);
     game::Hook("_ZN6CPools11LoadPedPoolEv", (void*)H_loadPedPool, (void**)&o_loadPedPool);
+    game::Hook("_ZN6CPools15SaveVehiclePoolEv", (void*)H_saveVehiclePool, (void**)&o_saveVehiclePool);
+    game::Hook("_ZN19CGenericGameStorage23_LoadDataFromWorkBufferEPvi", (void*)H_loadData, (void**)&o_loadData);
     game::Hook("_ZN6CPools12SavePedTasksEv", (void*)H_savePedTasks, (void**)&o_savePedTasks);
     game::Hook("_ZN6CPools9GetPedRefEP4CPed", (void*)H_getPedRef, (void**)&o_getPedRef);
     if (game::Hook("_ZN6CPools6GetPedEi", (void*)H_getPed, (void**)&o_getPed))
@@ -814,6 +947,10 @@ void Install() {
     game::Hook("_ZN19CGenericGameStorage11GenericSaveEi", (void*)H_genericSave, (void**)&o_genericSave);
     game::Hook("_ZN17CPedSaveStructure7ExtractEP4CPed", (void*)H_pedExtract, (void**)&o_pedExtract);
     game::Hook("_Z31dxtSwizzler_DecodeDXTColorBlockPKhPtjbj", (void*)H_decodeBlock, (void**)&o_decodeBlock);
+    if (game::Hook("_ZN14CAdjustableHUD6UpdateEv", (void*)H_layoutUpdate, (void**)&o_layoutUpdate))
+        game::Hook("_Z17LIB_KeyboardState13OSKeyboardKey", (void*)H_keyState, (void**)&o_keyState);
+    game::Hook("_ZN14CAdjustableHUD10SaveToDiskEv", (void*)H_layoutSave, (void**)&o_layoutSave);
+    if (!InstallFrameLimit()) LOGW("The game's frame limit or its screen's swap was not found");
     InstallScriptGuards();
 }
 

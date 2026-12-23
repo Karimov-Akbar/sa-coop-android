@@ -42,20 +42,20 @@ final class MainPage extends Page {
 
     @Override
     void draw(Ui ui) {
-        ui.cover("main.png", -ui.left, 0, ui.W + ui.left + ui.right, Ui.H);
+        ui.cover("main.png", -ui.left, -ui.above, ui.W + ui.left + ui.right, Ui.H + 2 * ui.above);
         heroes(ui);
 
         // the menu in one row at the top
         float x = 0;
-        if (ui.item(Tr.t("Настройки", "Settings"), x, 6, Ui.ROW, focus == SETTINGS)) open(new SettingsPage(), SETTINGS);
-        x += 48.08f + ui.width(ui.menu, Ui.ROW, Tr.t("Настройки", "Settings"));
+        if (ui.item(Tr.t("Настройки", "Options"), x, 6, Ui.ROW, focus == SETTINGS)) open(new SettingsPage(), SETTINGS);
+        x += 48.08f + ui.width(ui.menu, Ui.ROW, Tr.t("Настройки", "Options"));
         if (ui.item(Tr.t("Помощь", "Help"), x, 6, Ui.ROW, focus == HELP)) open(new HelpPage(), HELP);
 
         ui.image("logo.png", 40, 62, 220, 65, 255);
         news(ui);
         status(ui);
 
-        if (ui.item(Tr.t("Начать игру", "Start the game"), 44, Ui.H - 29.6f - ui.itemHeight(Ui.ITEM), Ui.ITEM, focus == START)) {
+        if (ui.item(Tr.t("Начать игру", "Start game"), 44, Ui.H - 29.6f - ui.itemHeight(Ui.ITEM), Ui.ITEM, focus == START)) {
             if (app.data.state == GameData.State.READY) open(new StartPage(), START);
             else open(new InstallPage(), START);
         }
@@ -73,11 +73,11 @@ final class MainPage extends Page {
         float x = 40, y = 138;
         Releases.Release r = app.latest();
         List<Releases.Section> text = r != null ? r.sections() : null;
-        ui.text(ui.menu, Ui.CARD, 1.2f, r != null ? Tr.t("Что нового в ", "What is new in ") + r.version : Tr.t("Что нового", "What is new"), x, y, Ui.GRAY, 0);
+        ui.text(ui.menu, Ui.CARD, 1.2f, r != null ? Tr.t("Что нового в ", "What's new in ") + r.version : Tr.t("Что нового", "What's new"), x, y, Ui.GRAY, 0);
         y += Ui.CARD * 1.2f + 10;
         if (r == null) {
             String s = app.releasesState == 0 ? Tr.t("Загружаем новости...", "Loading the news...")
-                                              : Tr.t("Новости не загрузились.", "The news did not load.");
+                                              : Tr.t("Не удалось загрузить новости.", "Could not load the news.");
             ui.body(s, x, y, Ui.DIM);
             y += Ui.BODY * 1.45f;
         } else if (!text.isEmpty()) {
@@ -110,15 +110,15 @@ final class MainPage extends Page {
                 frac = 1;
                 break;
             case AVAILABLE:
-                label = Tr.t("Вышла ", "") + m.latest.version + Tr.t("", " is out");
+                label = Tr.f("Вышла версия %s", "Version %s is out", m.latest.version);
                 value = Tr.t("Обновить", "Update");
                 break;
             case NEW_APK:
-                label = Tr.t("Вышел APK ", "New APK ") + m.latest.version;
+                label = Tr.f("Вышел APK %s", "APK %s is out", m.latest.version);
                 value = Tr.t("Открыть", "Open");
                 break;
             case FAILED:
-                label = Tr.t("Не обновился", "Not updated");
+                label = Tr.t("Не удалось обновить", "Update failed");
                 value = Tr.t("Повторить", "Try again");
                 colour = Ui.ERROR;
                 break;
@@ -164,7 +164,7 @@ final class MainPage extends Page {
             case PAUSED:
             case WAITING_WIFI:
                 label = d.state == GameData.State.PAUSED ? Tr.t("Скачивание на паузе", "Download paused")
-                                                         : Tr.t("Скачиваем игру", "Downloading");
+                                                         : Tr.t("Скачиваем игру", "Downloading the game");
                 value = sizes(d.done, d.total);
                 frac = d.fraction();
                 break;
@@ -174,17 +174,17 @@ final class MainPage extends Page {
                 value = gb(d.total);
                 break;
             case FAILED:
-                label = Tr.t("Ошибка: игра не скачана", "Error: not downloaded");
+                label = Tr.t("Ошибка: игра не скачана", "Error: game not downloaded");
                 colour = Ui.ERROR;
                 break;
             case CHECKING:
-                label = Tr.t("Проверяем файлы...", "Checking the files...");
+                label = Tr.t("Проверка файлов", "Checking files");
                 break;
             default: {
                 Releases.Release r = app.latest();
                 // a release without mod.list (up to 0.3.5): its page
                 if (r != null && Releases.compare(r.version, app.mod.installed.version) > 0) {
-                    label = Tr.t("Вышла ", "") + r.version + Tr.t("", " is out");
+                    label = Tr.f("Вышла версия %s", "Version %s is out", r.version);
                     value = Tr.t("Открыть", "Open");
                     page = r.url;
                 } else {
@@ -204,14 +204,13 @@ final class MainPage extends Page {
     /** "2,8 ГБ", from ten on "12 ГБ", as the design writes them */
     static String gb(long bytes) {
         double g = bytes / 1073741824.0;
-        return String.format(Tr.en ? Locale.ROOT : new Locale("ru"), g < 10 ? "%.1f %s" : "%.0f %s", g, Tr.t("ГБ", "GB"));
+        return String.format(Tr.locale(), g < 10 ? "%.1f" : "%.0f", g) + Tr.t(" ГБ", " GB");
     }
 
     static String sizes(long done, long total) {
-        Locale l = Tr.en ? Locale.ROOT : new Locale("ru");
-        if (total < (1L << 30))
-            return String.format(l, "%d %s %d %s", done >> 20, Tr.t("из", "of"), total >> 20, Tr.t("МБ", "MB"));
-        return String.format(l, "%.1f %s %.1f %s", done / 1073741824.0, Tr.t("из", "of"), total / 1073741824.0, Tr.t("ГБ", "GB"));
+        String of = Tr.t(" из ", " of ");
+        if (total < (1L << 30)) return (done >> 20) + of + (total >> 20) + Tr.t(" МБ", " MB");
+        return String.format(Tr.locale(), "%.1f%s%.1f", done / 1073741824.0, of, total / 1073741824.0) + Tr.t(" ГБ", " GB");
     }
 
     /** one character, and while they change two of them dissolving, as on the PC (Painter::Mix there) */

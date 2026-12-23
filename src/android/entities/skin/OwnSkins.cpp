@@ -455,37 +455,40 @@ void Define(uint8_t* info, const std::string& key) {
 }
 
 bool Load(const std::string& key, Own& o, std::string& why) {
-    if (!G().ok) return why = TR("Эта версия игры не подходит.", "This version of the game does not fit."), false;
+    if (!G().ok) return why = TR("Эта версия игры не подходит.", "This version of the game is not supported."), false;
     int from = StandardModel(key);
     if (!PedInfoToCopy(from)) from = kTemplate;
-    if (!PedInfoToCopy(from)) return why = TR("Другой мод изменил модели людей игры.", "Another mod changed the game's people models."), false;
+    if (!PedInfoToCopy(from)) return why = TR("Другой мод изменил модели людей в игре.",
+                                              "Another mod has changed the game's character models."), false;
     std::vector<uint8_t> dff, txd;
-    if (!ReadFiles(key, dff, txd) || dff.empty() || txd.empty()) return why = TR("Файлы скина не читаются.", "The skin's files cannot be read."), false;
+    if (!ReadFiles(key, dff, txd) || dff.empty() || txd.empty()) return why = TR("Не удалось прочитать файлы скина.",
+                                                                                 "Could not read the skin's files."), false;
     if (dff.size() > kMaxFileBytes || txd.size() > kMaxFileBytes) return why = TR("Файлы скина слишком большие.", "The skin's files are too big."), false;
     // DXT mip levels the game would unpack past their buffers (shared/game/TxdMips.h, 25.11): the first level alone
     int cut = game::txd::CutOddMips(txd);
     if (cut == game::txd::kUnsafe) {
         LOGW("Own skin %s: a DXT texture's side does not divide by 4, the game would unpack it past its buffer", key.c_str());
-        return why = TR("Текстуры этого скина не подходят телефону.", "This skin's textures do not fit the phone."), false;
+        return why = TR("Текстуры этого скина не подходят телефону.", "The textures of this skin do not work on a phone."), false;
     }
     if (cut > 0) LOGD("Own skin %s: the mip levels of %d DXT textures cut", key.c_str(), cut);
     // X8R8G8B8 the game would take the fourth byte of for alpha (shared/game/TxdMips.h, 06.12)
     if (int x = game::txd::OpaqueX8(txd)) LOGD("Own skin %s: %d X8R8G8B8 textures made opaque", key.c_str(), x);
     if (std::string trouble = ChunkTrouble(dff); !trouble.empty()) {
         LOGW("Own skin %s: not a person's (%s)", key.c_str(), trouble.c_str());
-        return why = TR("Это не скин персонажа.", "This is not a person's skin."), false;
+        return why = TR("Это не скин персонажа.", "This is not a character skin."), false;
     }
     if (int mended = MendWeights(dff))  // a spike out of an arm otherwise (11.12 on the PC: the packs are the same files)
         LOGI("Own skin %s: %d vertices whose weights did not add up to 1 mended", key.c_str(), mended);
-    if (o.model < 0 && (o.model = FreeModel()) < 0) return why = TR("В игре нет свободных номеров моделей.", "The game has no free model numbers."), false;
+    if (o.model < 0 && (o.model = FreeModel()) < 0) return why = TR("В игре не осталось свободных номеров моделей.",
+                                                                    "The game has no free model numbers left."), false;
     if (o.txd < 0) {
-        if (!TxdRoom()) return why = TR("В игре нет места для текстур.", "The game has no room for textures."), false;
+        if (!TxdRoom()) return why = TR("В игре не осталось места для текстур.", "The game has no room left for textures."), false;
         o.txd = G().addTxdSlot(Format("coop_%d", o.model).c_str(), "", false);  // under 20 bytes
     }
     void* dict = ReadDictionary(txd);
     if (!dict) {
         LOGW("Own skin %s: its txd is not one", key.c_str());
-        return why = TR("Файл .txd повреждён.", "The .txd file is broken."), false;
+        return why = TR("Файл .txd повреждён.", "The .txd file is damaged."), false;
     }
     Dictionary(o.txd) = dict;  // as CTxdStore::LoadTxd puts it (CTxdStore::RemoveTxd destroys it)
     void* clump = ReadClump(dff, dict);
@@ -494,7 +497,7 @@ bool Load(const std::string& key, Own& o, std::string& why) {
         if (clump) G().clumpDestroy(clump);
         G().removeTxd(o.txd);
         LOGW("Own skin %s: not a person's (%s)", key.c_str(), wrong.c_str());
-        return why = TR("Это не скин персонажа.", "This is not a person's skin."), false;
+        return why = TR("Это не скин персонажа.", "This is not a character skin."), false;
     }
     if (!o.info) o.info = new uint8_t[kInfoSize];
     memcpy(o.info, InfoSlot(from), kInfoSize);
@@ -551,7 +554,8 @@ int OwnModel(const std::string& key, std::string* why) {
         G().removeTxd(o.txd);
         o.loaded = false;
     }
-    if (!Listed(key)) reason = TR("Такого скина нет в паках и в папке coop/skins.", "No such skin in the packs and in coop/skins.");
+    if (!Listed(key)) reason = TR("Такого скина нет ни в паках, ни в папке coop/skins.",
+                                  "There is no such skin in the packs or in coop/skins.");
     else if (it != g_own.end() && !it->second.failed.empty()) reason = it->second.failed;
     else {
         Own& o = g_own[key];

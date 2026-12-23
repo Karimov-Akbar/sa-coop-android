@@ -1,5 +1,5 @@
 # Builds the mod on every push to main. A tag like v0.3.5, or Run workflow by hand, also makes the whole APK the way
-# the test APKs were made: the game's APK of 2.11.311, AML, SkyGFX and the textures come from the draft release "ci-inputs"
+# the test APKs were made: the game's APK of 2.11.311, AML, SkyGFX, JPatch and the textures come from the draft release "ci-inputs"
 # (tools/ci_inputs.py), the skin packs, the animation packs and the skin voices from the PC repository (its tag of
 # the same name, or the ref given by hand), the signing key from the secret COOP_SIGNING_KEY (the testers' key: the
 # APK installs over theirs). The APK goes to the run's artifacts. A tag also publishes it as a release packed in zip
@@ -49,6 +49,11 @@ jobs:
 
       - name: Check the layers (Feature-Sliced Design)
         run: python tools/fsd_check.py
+
+      - name: Check the translations
+        env:
+          PYTHONUTF8: "1"
+        run: python tools/i18n_check.py
 
       - name: Build the mod
         env:
@@ -108,7 +113,7 @@ jobs:
         shell: bash
         run: ANDROID_SDK="$ANDROID_HOME" python tools/build_launcher.py
 
-      - name: Get the game's APK, AML, SkyGFX and the textures
+      - name: Get the game's APK, AML, SkyGFX, JPatch and the textures
         if: steps.apk.outputs.ver != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -134,6 +139,7 @@ jobs:
                                   "--tag", os.environ["GITHUB_REF_NAME"]], check=True)
               subprocess.run([sys.executable, "tools/android_patch.py", "inputs/game.apk", "out/" + os.environ["APK"],
                               "--key", key, "--aml", "inputs/libAML.so", "--skygfx", "inputs/libSkyGFXMobile64.so",
+                              "--jpatch", "inputs",
                               "--textures", "inputs/pc-textures.zip",
                               "--skinpacks", "pc/package/coop/skinpacks", "--animpacks", "pc/package/coop/packs",
                               "--voices", "voices-mp3", "--mod", "build/release/bin/libcoop.so",

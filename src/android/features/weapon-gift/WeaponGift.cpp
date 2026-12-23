@@ -74,8 +74,8 @@ bool Take(const Gift& g) {
     if (!g.back && (slot < 0 || (had != 0 && had != g.type))) {
         Send(OP_BACK, g.peer, g.type, g.ammo);
         if (slot >= 0)
-            chat::Add(Format(TR("%s хочет передать вам %s, но на этом месте у вас %s. Оружие вернулось к игроку.",
-                                "%s wants to give you %s, but you carry %s in its place. The weapon went back."),
+            chat::Add(Format(TR("%s хочет передать вам оружие (%s), но это место занято (%s). Оружие вернулось к игроку.",
+                                "%s wants to give you a weapon (%s), but its slot is taken (%s). The weapon went back."),
                              from.c_str(), Name(g.type), Name(had)),
                       kSystem);
         LOGI("Weapon %d x%d from player %d: slot %d holds weapon %d, sent back", g.type, g.ammo, g.peer, slot, had);
@@ -84,11 +84,12 @@ bool Take(const Gift& g) {
     Cmd(0x01B2).I(GetPedRef(me)).I(g.type).I(std::clamp(g.ammo, 1, kMaxAmmo)).Run();  // GIVE_WEAPON_TO_CHAR: rounds added
     if (model > 0) game::ModelNotNeeded(model);  // the weapon holds it now
     if (g.back) {
-        chat::Add(Format(TR("%s вернулось к вам.", "%s came back to you."), Name(g.type)), kSystem);
+        chat::Add(Format(TR("К вам вернулось оружие: %s.", "Your weapon came back to you: %s."), Name(g.type)), kSystem);
         LOGI("Weapon %d x%d given to player %d came back", g.type, g.ammo, g.peer);
     } else {
         Send(OP_GOT, g.peer, g.type, g.ammo);
-        chat::Add(Format(TR("%s передаёт вам %s.", "%s gives you %s."), from.c_str(), WithAmmo(g.type, g.ammo, Whole(g.type, g.ammo)).c_str()),
+        chat::Add(Format(TR("%s передаёт вам: %s.",
+                            "%s gives you: %s."), from.c_str(), WithAmmo(g.type, g.ammo, Whole(g.type, g.ammo)).c_str()),
                   kSystem);
         LOGI("Weapon %d x%d from player %d", g.type, g.ammo, g.peer);
     }
@@ -107,7 +108,7 @@ void Handle(uint8_t from, Reader& r) {
     if (op == OP_GIVE && type > 46) {
         Send(OP_BACK, from, type, ammo);
         chat::Add(Format(TR("%s хочет передать вам оружие из мода (номер %d), но в вашей игре его нет. Оружие вернулось к игроку.",
-                            "%s wants to give you a weapon from a mod (number %d), but your game does not have it. The weapon went back."),
+                            "%s wants to give you a modded weapon (number %d), but your game does not have it. The weapon went back."),
                          s.PeerName(from).c_str(), type),
                   kSystem);
         LOGI("Weapon %d x%d from player %d: no such weapon here, sent back", type, ammo, from);
@@ -221,19 +222,19 @@ bool Give(uint8_t to, int type, int ammo, std::string& error) {
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
     int slot = me && Giftable(type) ? SlotOf(type) : -1;
     if (!s.Online() || !s.Peers().count(to)) {
-        error = TR("Этого игрока уже нет в игре.", "That player has left.");
+        error = TR("Этот игрок уже вышел из игры.", "This player has already left.");
     } else if (!me) {
-        error = TR("Передать оружие можно, когда вы в игре.", "You can give a weapon once you are in the game.");
+        error = TR("Оружие можно передавать только во время игры.", "You can only give weapons while you are in the game.");
     } else if (slot < 0 || TypeIn(me, slot) != type) {
-        error = TR("Этого оружия у вас уже нет.", "You no longer have that weapon.");
+        error = TR("У вас уже нет этого оружия.", "You no longer have this weapon.");
     } else {
         int total = Total(me, slot);
         bool whole = Whole(type, total);
         if (whole) ammo = std::max(total, 1);
         if (ammo <= 0) {
-            error = TR("Введите число патронов.", "Enter the number of rounds.");
+            error = TR("Введите число патронов.", "Enter the amount of ammo.");
         } else if (!whole && ammo > total) {
-            error = Format(TR("Столько патронов у вас нет: есть %d.", "You do not have that many rounds: %d."), total);
+            error = Format(TR("У вас нет столько патронов. Всего их %d.", "You do not have that much ammo. You have %d."), total);
         } else {
             if (whole || ammo >= total) {
                 Cmd(0x0555).I(GetPedRef(me)).I(type).Run();  // REMOVE_WEAPON_FROM_CHAR
@@ -243,7 +244,8 @@ bool Give(uint8_t to, int type, int ammo, std::string& error) {
             }
             g_unsure.push_back({to, type, ammo, false});
             Send(OP_GIVE, to, type, ammo);
-            chat::Add(Format(TR("Вы передали %s игроку %s.", "You gave %s to %s."), WithAmmo(type, ammo, whole).c_str(), s.PeerName(to).c_str()),
+            chat::Add(Format(TR("Вы передали оружие (%s) игроку %s.",
+                                "You gave a weapon (%s) to %s."), WithAmmo(type, ammo, whole).c_str(), s.PeerName(to).c_str()),
                       kSystem);
             LOGI("Weapon %d x%d to player %d", type, ammo, to);
             return true;

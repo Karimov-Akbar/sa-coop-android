@@ -40,8 +40,8 @@ final class Releases {
 
         /** the text in the launcher's language, in the other when it has none in this one */
         List<Section> sections() {
-            List<Section> own = Tr.en ? en : ru;
-            return !own.isEmpty() ? own : Tr.en ? ru : en;
+            List<Section> own = Tr.russian() ? ru : en;
+            return !own.isEmpty() ? own : Tr.russian() ? en : ru;
         }
     }
 
@@ -142,7 +142,7 @@ final class Releases {
     /** "2026-12-04": 04.12.2026, in English Dec 4, 2026 */
     static String day(String date) {
         int month = number(date.substring(5, 7));
-        if (!Tr.en || month < 1 || month > 12) return date.substring(8) + "." + date.substring(5, 7) + "." + date.substring(0, 4);
+        if (!Tr.lang.equals("en") || month < 1 || month > 12) return date.substring(8) + "." + date.substring(5, 7) + "." + date.substring(0, 4);
         return MONTHS[month - 1] + " " + number(date.substring(8)) + ", " + date.substring(0, 4);
     }
 

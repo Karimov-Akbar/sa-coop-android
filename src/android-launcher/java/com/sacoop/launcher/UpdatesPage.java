@@ -31,7 +31,7 @@ final class UpdatesPage extends Page {
     private float scroll;
     // the open one's notes laid out once: every frame of a scroll draws them, measuring all their words is too slow there
     private Releases.Release laid;
-    private boolean laidEn;
+    private String laidLang = "";
     private float laidW, height;
     private final List<Run> runs = new ArrayList<>();
     private final List<Float> marks = new ArrayList<>();  // the items' first lines
@@ -51,8 +51,7 @@ final class UpdatesPage extends Page {
         String name = w >= 716 ? ": SA:COOP Android " : ": SA:COOP ";
         if (all.isEmpty()) {
             ui.bodyWrapped(app.releasesState == 0 ? Tr.t("Загружаем список...", "Loading the list...")
-                                                  : Tr.t("Список не загрузился. Проверьте интернет и откройте страницу ещё раз.",
-                                                         "The list did not load. Check the Internet and open this page again."),
+                                                  : Tr.t("Не удалось загрузить список: нет связи с его сервером.", "Could not load the list: no connection to its server."),
                            X, top + 10, w - X, Ui.DIM);
             return;
         }
@@ -105,15 +104,15 @@ final class UpdatesPage extends Page {
 
     // ---------------------------------------------------------------- the notes' layout
     private void lay(Ui ui, Releases.Release r, float w) {
-        if (laid == r && laidEn == Tr.en && laidW == w) return;
+        if (laid == r && Tr.lang.equals(laidLang) && laidW == w) return;
         laid = r;
-        laidEn = Tr.en;
+        laidLang = Tr.lang;
         laidW = w;
         runs.clear();
         marks.clear();
         float y = 4;
         if (r.version.equals(app.mod.installed.version))
-            y = flow(ui, pieces("**" + Tr.t("Эта версия стоит у вас.", "This is the version you have.") + "**"), X, y, w) + 6;
+            y = flow(ui, pieces("**" + Tr.t("Эта версия установлена у вас.", "This is the version you have.") + "**"), X, y, w) + 6;
         for (Releases.Section s : r.sections()) {
             List<Run> head = new ArrayList<>();
             for (String word : s.title.split("\\s+")) head.add(new Run(word, HEAD, true));

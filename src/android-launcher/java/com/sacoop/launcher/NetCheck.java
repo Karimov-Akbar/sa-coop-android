@@ -63,8 +63,8 @@ final class NetCheck {
             int o = Native.checkOuter(r != null && r.length == 2 ? r[1] : "");
             if (mobile && o > 1) o = 2;  // a carrier's phones share its addresses
             outer = o == 1 || o == 4 ? new Item(Tr.t("Свой", "Own"), GOOD)
-                  : o == 2 ? new Item(Tr.t("Общий", "Shared"), WARN)
-                  : o == 3 ? new Item(Tr.t("Меняет порт", "Port changes"), WARN) : new Item(Tr.t("Не узнать", "Unknown"), WARN);
+                  : o == 2 ? new Item(Tr.t("Общий, от провайдера", "Shared by the provider"), WARN)
+                  : o == 3 ? new Item(Tr.t("Роутер меняет порт", "The router changes the port"), WARN) : new Item(Tr.t("Неизвестно", "Unknown"), WARN);
             done.run();
         });
         app.run(() -> {
@@ -77,17 +77,14 @@ final class NetCheck {
     private void conclude() {
         String s;
         if (internet.mark == BAD)
-            s = Tr.t("Нет интернета: войти по коду не выйдет. Рядом можно играть через точку доступа.",
-                     "No Internet: the code cannot work. Nearby you can play through a hotspot.");
+            s = Tr.t("Нет интернета, поэтому войти по коду не получится. Рядом можно играть через точку доступа.", "There is no internet, so joining by code will not work. You can still play nearby through a hotspot.");
         else if (upnp.mark == GOOD && outer.mark == GOOD)
-            s = Tr.t("Друзья смогут войти по коду.", "Friends can join by the code.");
+            s = Tr.t("Друзья смогут войти по коду.", "Friends can join by code.");
         else if (zerotier.mark == GOOD)
-            s = Tr.t("Напрямую друзья могут не подключиться. Тогда мод сам соединит вас через ZeroTier, ставить ничего не нужно.",
-                     "Friends may not connect directly. Then the mod connects you through ZeroTier itself, nothing to install.");
+            s = Tr.t("Возможно, напрямую друзья не подключатся. Тогда мод сам соединит вас через ZeroTier. Устанавливать ничего не нужно.", "Friends may not be able to connect directly. In that case the mod connects you through ZeroTier by itself. There is nothing to install.");
         else
-            s = Tr.t("Напрямую друзья могут не подключиться, а запасной путь через ZeroTier сейчас недоступен. Попробуйте другую сеть.",
-                     "Friends may not connect directly, and the spare way through ZeroTier is out of reach now. Try another network.");
-        if (vpn.mark == WARN) s += Tr.t(" Если игра по сети не идёт, выключите VPN.", " If the game over the network does not work, turn the VPN off.");
+            s = Tr.t("Друзья могут не подключиться напрямую, а запасной путь через ZeroTier сейчас недоступен. Попробуйте другую сеть.", "Friends may not be able to connect directly, and the backup route through ZeroTier is not available now. Try another network.");
+        if (vpn.mark == WARN) s += Tr.t(" Если игра по сети не работает, выключите VPN.", " If the network game does not work, turn off the VPN.");
         summary = s;
     }
 }

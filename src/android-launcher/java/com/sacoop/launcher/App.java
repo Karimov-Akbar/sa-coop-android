@@ -40,6 +40,7 @@ final class App {
     final ModUpdate mod;
     final GameData data;
     final GraphicsMods graphics;
+    final OpenFolder open;
     long bannerUntil;  // «Миссия пройдена!» of an update put in: once, till then
     int hostSlot;  // the save a hosted game starts with: 1-8 as the game's menu numbers them, -1 a new game, 0 the newest own one
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -60,20 +61,22 @@ final class App {
         Lobby.protocol = mod.installed.protocol;
         data = new GameData(this, activity.getFilesDir());
         graphics = new GraphicsMods(this, files());
+        open = new OpenFolder(this, files().getParentFile());
         loadSounds();
     }
 
     /** coop.ini, and the launcher's language by it. A new player has no such file yet: it is made here with the phone's
-     *  language (Russian, or English on a phone of any other), and the mod reads the same. One who has the file keeps what
-     *  it says, Russian with no word of it there, as before 16.12. */
+     *  language (English for one the mod has not), and the mod reads the same. One who has the file keeps what it says:
+     *  [game] english before 0.3.6.1, Russian with no word of it there, as before 16.12. */
     static CoopIni settings(Context c) {
         File file = new File(coopDir(c), "coop.ini");
         CoopIni ini = new CoopIni(file);
         if (!file.exists()) {
-            ini.setBool("game", "english", !Locale.getDefault().getLanguage().equals("ru"));
+            Tr.use(Locale.getDefault().getLanguage());
+            ini.set("player", "language", Tr.lang);
             ini.save();
         }
-        Tr.en = ini.getBool("game", "english", false);
+        Tr.use(ini.get("player", "language", ini.getBool("game", "english", false) ? "en" : "ru"));
         return ini;
     }
 
@@ -142,6 +145,7 @@ final class App {
         mod.close();
         data.close();
         graphics.cancel();
+        open.cancel();
         sounds.release();
         activity.screen.ui.close();
     }
@@ -270,13 +274,13 @@ final class App {
         note("the game starts: " + mode + (!mode.equals("join") ? slot != 0 ? ", slot " + slot : ""
                                            : code == null || code.isEmpty() ? ", a game nearby" : kind == 1 ? ", by a code" : ", by an address"));
         sound("start");
-        activity.openGame();
+        open.play(launch);
         return true;
     }
 
     /** why startGame said no */
     static String notWritten() {
-        return Tr.t("Настройки не записались. Проверьте место на телефоне.", "The settings were not written. Check the phone's space.");
+        return Tr.t("Не удалось сохранить настройки. Проверьте свободное место на телефоне.", "Could not save the options. Check the free space on the phone.");
     }
 
     /** the clipboard's text, "" without any; on the player's tap only: Android tells of every look into it */

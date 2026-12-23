@@ -94,7 +94,7 @@ final class GameData {
             if (l == null) {
                 synchronized (this) {
                     if (worker != null) return;  // the list it has is as good
-                    error = Tr.t("Нет связи с GitHub. Проверьте интернет.", "No connection to GitHub. Check the Internet.");
+                    error = Tr.t("Нет связи с GitHub. Проверьте интернет.", "No connection to GitHub. Check the internet.");
                     state = State.FAILED;
                 }
                 app.redraw();
@@ -274,7 +274,7 @@ final class GameData {
             // a lost connection: the part stays, the next try goes on from its end
             if (!paused && ++tries > 30) {
                 app.note("not downloaded: " + b.name);
-                error = Tr.t("Не скачалось: ", "Did not download: ") + b.name;
+                error = Tr.t("Не удалось скачать: ", "Could not download: ") + b.name;
                 return State.FAILED;
             }
             if (!paused && !sleep(Math.min(30000, 2000L * tries))) return State.PAUSED;
@@ -285,7 +285,7 @@ final class GameData {
             return null;
         } catch (IOException e) {
             app.note("not unpacked: " + b.name + ", " + e);
-            error = Tr.t("Не распаковалось: ", "Did not unpack: ") + e.getMessage();
+            error = Tr.t("Не удалось распаковать: ", "Could not unpack: ") + e.getMessage();
             return State.FAILED;
         } finally {
             //noinspection ResultOfMethodCallIgnored

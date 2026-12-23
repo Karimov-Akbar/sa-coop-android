@@ -8,4 +8,7 @@ namespace coop::amlcompat {
 // After every mod's OnModLoad: what each mod made for 2.10 got here, into the log, and a toast when some of it was left out
 void Report();
 
+// Each frame: a feature of a mod whose last changes came after Report goes in whole or not at all too
+void Update();
+
 }  // namespace coop::amlcompat

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <string>
 #include <vector>
 #include <strings.h>
 
@@ -515,8 +516,10 @@ void HideOwnWeights() {
 // its own animation, as PLAY_OBJECT_ANIM starts one, once the IFP is in memory (the PC's Animate)
 void Animate(Copy& c) {
     void* clump = g_anims ? Field<void*>(c.obj, kClump) : nullptr;
+    // A new one, perhaps in the old one's place, or none: its animation again. None is what a door leaves: its LoadScene
+    // deletes the model of every object, and FollowArms went on reading the freed one (22.12)
+    if (clump != c.animClump || (c.animApplied && !anim::HasAnims(clump))) c.animClump = clump, c.animApplied = nullptr, c.animRev = 0;
     if (!clump) return;  // not built while far from the camera
-    if (clump != c.animClump) c.animClump = clump, c.animApplied = nullptr, c.animRev = 0;  // a new one: its animation again
     if (c.animRev == c.p.animRev) return;
     void* h = nullptr;
     if (c.p.animBlock >= 0 && !(h = anim::Find(c.p.animBlock, c.p.animKey))) return;  // its IFP loads
@@ -534,6 +537,33 @@ void Animate(Copy& c) {
     c.animApplied = h;
     c.animRev = c.p.animRev;
     LOGD("Player %d's prop animation %s/%08X", c.from, anim::BlockName(c.p.animBlock), c.p.animKey);
+}
+
+// A pool cue goes with the arms of the one who holds it: POOL2 gives its animation its player's time every frame. By
+// itself the copy's cue ran through the strike in a second while its owner still pulled it back (22.12). Right after
+// Animate alone: animApplied is then on the model the cue has now.
+void FollowArms(Copy& c, void* holder) {
+    const char* block = c.p.hang == HANG_HELD && c.animApplied && holder ? anim::BlockName(c.p.animBlock) : nullptr;
+    if (!block || strcasecmp(block, "POOL")) return;
+    static const auto arms = [] {  // by the cue's: POOL_MED_SHOT_O goes with POOL_MED_SHOT
+        std::map<uint32_t, uint32_t> k;
+        auto key = game::Fn<uint32_t (*)(const char*)>("_ZN7CKeyGen15GetUppercaseKeyEPKc");
+        for (const char* m : {"SHORT_START", "MED_START", "LONG_START", "XLONG_START", "SHORT_SHOT", "MED_SHOT", "LONG_SHOT", "XLONG_SHOT"})
+            if (std::string name = std::string("POOL_") + m; key) k[key((name + "_O").c_str())] = key(name.c_str());
+        return k;
+    }();
+    auto pair = arms.find(anim::NameKey(c.animApplied));
+    void* move = pair != arms.end() ? anim::Find(c.p.animBlock, pair->second) : nullptr;
+    void* person = Field<void*>(holder, kClump);
+    if (!move || !anim::HasAnims(person)) return;
+    void *cue = nullptr, *body = nullptr;
+    for (void* a = anim::First(c.animClump); a; a = anim::Next(a))
+        if (anim::Hierarchy(a) == c.animApplied && anim::Delta(a) >= 0.0f) cue = a;
+    for (void* a = anim::First(person); a; a = anim::Next(a))
+        if (anim::Hierarchy(a) == move && anim::Delta(a) >= 0.0f) body = a;
+    if (!cue) return;
+    anim::Speed(cue) = body ? 0.0f : 1.0f;
+    if (body) anim::SetTime(cue, std::clamp(anim::Time(body), 0.0f, anim::Total(c.animApplied)));
 }
 
 void Apply(Copy& c) {
@@ -583,6 +613,7 @@ void Apply(Copy& c) {
     }
     Field<float>(o, kScale) = c.p.scale;
     Animate(c);
+    FollowArms(c, holder);
 }
 
 void Handle(uint8_t from, Reader& r) {
@@ -674,6 +705,12 @@ void Update() {
     }
     for (auto& [k, c] : g_copies) Apply(c);
     HideOwnWeights();
+}
+
+void* HeldCopy(uint8_t player) {
+    for (auto& [k, c] : g_copies)
+        if (c.from == player && c.p.by == BY_PLAYER && c.p.hang == HANG_HELD && Alive(c.obj, c.handle)) return c.obj;
+    return nullptr;
 }
 
 void OnPeerResync(uint8_t id) {

@@ -106,6 +106,8 @@ final class Logs {
         if (list == null) return;
         StringBuilder s = new StringBuilder();
         for (File f : list) s.append(f.getName()).append(f.isDirectory() ? "/" : "\t" + f.length()).append('\n');
+        File[] scripts = new File(files.getParentFile(), "cleo").listFiles();
+        if (scripts != null) for (File f : scripts) s.append("cleo/").append(f.getName()).append('\t').append(f.length()).append('\n');
         z.putNextEntry(new ZipEntry("mods.txt"));
         z.write(s.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         z.closeEntry();

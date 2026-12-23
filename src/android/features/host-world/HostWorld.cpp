@@ -31,6 +31,7 @@ namespace coop::hostworld {
 
 std::function<void()> onAsk;
 void (*onWritten)() = nullptr;
+void (*hostGarages)(std::vector<std::string>) = nullptr;
 bool (*hostSceneHere)() = nullptr;
 bool (*waitsForPartners)() = nullptr;
 
@@ -140,10 +141,29 @@ void PutHostMap() {
     if (shown) LOGI("The host's world: %d zones it explored shown on our map", shown);
 }
 
+// The save's fourth block, CGarages::Save of the PC: their count, 3 + 12 + 16 + 4 bytes, 20 houses of 4 cars of 0x40, then
+// a record of 0x50 for each with its name at 0x44 (the PC's save::DropGarages reads it so)
+std::vector<std::string> GaragesIn(const std::vector<uint8_t>& save) {
+    constexpr size_t kBefore = 4 + 3 + 12 + 16 + 4 + 20 * 4 * 0x40, kRecord = 0x50, kName = 0x44;
+    std::vector<std::string> names;
+    size_t at = BlockTag(save, 3);
+    if (at == std::string::npos || at + 5 + kBefore > save.size()) return names;
+    int32_t n;
+    memcpy(&n, save.data() + at + 5, 4);
+    size_t from = at + 5 + kBefore;
+    if (n <= 0 || n > 255 || from + n * kRecord > save.size()) return names;
+    for (int32_t i = 0; i < n; ++i) {
+        const char* name = (const char*)save.data() + from + i * kRecord + kName;
+        names.emplace_back(name, strnlen(name, 8));
+    }
+    return names;
+}
+
 bool TakeWorld(const std::vector<uint8_t>& save) {
     static const char kTag[] = "BLOCK";
     size_t at = std::string::npos, from = 5;
     if (save.size() < 16 || memcmp(save.data(), kTag, 5) != 0) return false;
+    if (hostGarages) hostGarages(GaragesIn(save));
     for (size_t i = from; i + 5 <= save.size(); ++i)
         if (memcmp(save.data() + i, kTag, 5) == 0) {
             at = i + 5;
@@ -206,8 +226,8 @@ void Apply() {
     if (onWritten) onWritten();
     if (!g_told) {
         g_told = true;
-        chat::Add(TR("Сюжет хоста: у вас его прогресс. Сохранение во время игры с хостом будет его миром.",
-                     "The host's story: its progress is yours now. A save made while you play with the host holds its world."),
+        chat::Add(TR("Теперь у вас сюжет хоста. Если сохранитесь во время игры с ним, в сохранении будет его мир.",
+                     "You now have the host's story. If you save while playing together, the save will hold the host's world."),
                   0xFFC8C8C8);
     }
 }
@@ -313,8 +333,8 @@ void GiveWeaponsBack(void* me) {
         if (g.type > 0) game::Cmd(0x01B2).I(h).I(g.type).I(std::clamp(g.ammo, 1, 99999)).Run();  // GIVE_WEAPON_TO_CHAR
     game::Cmd(0x01B9).I(h).I(0).Run();  // fists in hand
     g_givingBack.clear();
-    chat::Add(TR("Хост загрузил игру. Ваше оружие снова как при его сохранении.",
-                 "The host loaded a game. Your weapons are back as they were at that save."), 0xFFC8C8C8);
+    chat::Add(TR("Хост загрузил игру. У вас снова то оружие, которое было при этом сохранении.",
+                 "The host has loaded a save. You have the weapons you had when it was made."), 0xFFC8C8C8);
 }
 
 void HandleHostLoaded(uint8_t from, Reader& r) {
@@ -543,8 +563,8 @@ void NoteStillAtStartPoint() {
     // such a point stays only while no point of our story stands there (mission-blips' TidyCoopContacts): no script of
     // ours starts anything by it, and the player should know why
     if (coop)
-        chat::Add(TR("Это точка миссии хоста из кооп-сохранения. Без хоста она не работает.",
-                     "This is a start point of the host's mission from a co-op save. Without the host it does not work."),
+        chat::Add(TR("Это точка миссии хоста из совместного сохранения. Без хоста она не работает.",
+                     "This is the host's mission marker from a co-op save. It does not work without the host."),
                   0xFFC8C8C8);
 }
 

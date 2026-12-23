@@ -14,6 +14,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
+#include <vector>
 
 namespace coop::hostworld {
 
@@ -38,6 +40,8 @@ extern std::function<void()> onAsk;
 // our story's variables were written here (the host's taken on, ours back, a save of ours loaded): what reads them
 // for changes of its own player's (the export list) starts over from them
 extern void (*onWritten)();
+// app: the names of the host's garages, in the order of its save (features/garages)
+extern void (*hostGarages)(std::vector<std::string> names);
 // app: the host's cutscene loaded or playing here (host-scenes): a new game's intro on a partner ends only after it, its
 // cutscene clear, camera and fade would have cut the host's
 extern bool (*hostSceneHere)();

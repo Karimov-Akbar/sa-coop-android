@@ -111,7 +111,7 @@ final class Saves {
         String clock = new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date(time));
         if (t.get(Calendar.YEAR) == now.get(Calendar.YEAR) && t.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR))
             return Tr.t("сегодня в ", "today at ") + clock;
-        return new SimpleDateFormat("d MMMM", new Locale(Tr.en ? "en" : "ru")).format(new Date(time)) + Tr.t(" в ", " at ") + clock;
+        return new SimpleDateFormat("d MMMM", Tr.locale()).format(new Date(time)) + Tr.t(" в ", " at ") + clock;
     }
 
     // ---------------------------------------------------------------- the copies

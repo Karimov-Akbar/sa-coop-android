@@ -51,3 +51,18 @@ static inline int PortFileCarries(const char* path, const char* needle) {
     close(fd);
     return found;
 }
+
+// two files of the same bytes
+static inline int PortSameBytes(const char* a, const char* b) {
+    int fa = open(a, O_RDONLY | O_BINARY | O_CLOEXEC), fb = open(b, O_RDONLY | O_BINARY | O_CLOEXEC);
+    char x[16384], y[16384];
+    long n = 1;
+    int same = fa >= 0 && fb >= 0;
+    while (same && n > 0) {
+        n = (long)read(fa, x, sizeof x);
+        same = n >= 0 && (long)read(fb, y, sizeof y) == n && memcmp(x, y, (size_t)n) == 0;
+    }
+    if (fa >= 0) close(fa);
+    if (fb >= 0) close(fb);
+    return same;
+}

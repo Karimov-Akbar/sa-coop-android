@@ -1080,13 +1080,31 @@ void HookInflict(void* car, void* by, int weapon, float damage, CVector at) {
 // night chase can light more, and a 5th wrote over what follows the array (the PC's HookAddSearchLight). With all 4 taken
 // this one's light stays off for the frame (its switch, kLightOn: PreRender tests it, its power and the hour).
 void (*o_heliPreRender)(void*) = nullptr;
+constexpr float kScriptLight = 254.0f / 255.0f;
 void H_heliPreRender(void* heli) {
     static auto* count = (const int32_t*)game::Addr("_ZN5CHeli20NumberOfSearchLightsE");
     uint8_t& on = Field<uint8_t>(heli, kLightOn);
     uint8_t was = on;
-    if (count && *count >= 4) on = 0;
+    int before = count ? *count : 0;
+    if (before >= 4) on = 0;
     o_heliPreRender(heli);
     on = was;
+    // a script's light is as wide as a script makes it (3 to 5 m), the police's 20 m: CHeli::HeliSearchLights' records of
+    // 0x4C bytes, the radius at the target at 0x18
+    static auto* lights = (uint8_t*)game::Addr("_ZN5CHeli16HeliSearchLightsE");
+    if (lights && count && *count > before && std::fabs(Field<float>(heli, kLightPower) - kScriptLight) < 0.001f)
+        Field<float>(lights + before * 0x4C, 0x18) = 5.0f;
+}
+
+// The light a mission's script hangs on a helicopter (CREATE_SEARCHLIGHT_ON_VEHICLE, "Los Desperados") is the script's,
+// drawn in its game alone: the partners saw none (23.12). It goes as the helicopter's own light, at a power of its own
+// (254 of 255) that tells the width to the copy. CTheScripts::ScriptSearchLightArray: 8 of 0x98 bytes, used 0x00, where
+// it shines 0x14, what it hangs on 0x48.
+bool ScriptLight(void* heli, CVector& at) {
+    static auto* lights = (uint8_t*)game::Addr("_ZN11CTheScripts22ScriptSearchLightArrayE");
+    for (int i = 0; lights && i < 8; ++i)
+        if (uint8_t* l = lights + i * 0x98; *l && Field<void*>(l, 0x48) == heli) return at = Field<CVector>(l, 0x14), true;
+    return false;
 }
 
 // A copy is moved by the network: the AI steering of a car with no mission brakes it every physics step, and the next
@@ -1639,6 +1657,9 @@ void Capture(void* v, WireVehicleState& st) {
         st.extras |= WireVehicleState::X_LIGHT;
         CVector t = Field<CVector>(v, kLightTarget);
         st.lightTarget = {t.x, t.y, t.z}, st.lightPower = Field<float>(v, kLightPower);
+    } else if (CVector t; type == SUBCLASS_HELI && ScriptLight(v, t)) {
+        st.extras |= WireVehicleState::X_LIGHT;
+        st.lightTarget = {t.x, t.y, t.z}, st.lightPower = kScriptLight;
     }
     if (uint16_t tower = KnownId(Field<void*>(v, kTowedBy))) st.extras |= WireVehicleState::X_TOW, st.tower = tower;  // hooked
     // nitro in it (bNosInst) and burning: CAutomobile::NitrousControl keeps its timer below 0 then (the PC's, 09.12)

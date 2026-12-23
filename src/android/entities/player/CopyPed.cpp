@@ -855,6 +855,13 @@ bool SetModel(void* ped, int model) {
     return true;
 }
 
+float FullHealth(uint8_t id) {
+    float stat = 0.0f;
+    if (auto st = g_stats.find(id); st != g_stats.end() && st->second.size() == kStatsBlockSize)
+        memcpy(&stat, st->second.data() + kFloatsAt + 24 * 4, sizeof stat);
+    return std::min(255.0f, std::max(100.0f, stat * 0.001f * 176.0f));  // in this order a NaN gives 100
+}
+
 void SetStats(uint8_t id, const uint8_t* block) { g_stats[id].assign(block, block + kStatsBlockSize); }
 
 void KeepWalkSets(bool now) {

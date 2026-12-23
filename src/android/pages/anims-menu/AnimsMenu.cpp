@@ -34,7 +34,7 @@ const char* KindName(int k) {
     case anims::ACTION: return TR("Действия", "Actions");
     case anims::DANCE: return TR("Танцы", "Dances");
     case anims::PACKS: return TR("Паки", "Packs");
-    default: return TR("Вдвоём", "Together");
+    default: return TR("Вдвоём", "For two");
     }
 }
 
@@ -84,7 +84,7 @@ void Draw() {
         if (at >= n) break;
         const anims::Emote* e = list[at];
         float ix = cx + (i % kColumns) * (iw + 16 * s), iy = cy + (i / kColumns) * (ih + 10 * s);
-        if (!Choice(ix, iy, iw, ih, English() ? e->en : e->ru, at == sel, playing == e)) continue;
+        if (!Choice(ix, iy, iw, ih, TR(e->ru, e->en), at == sel, playing == e)) continue;
         int row = g_kind * 1000 + at;
         if (at == sel && g_tapRow == row && NowMs() - g_tapMs < 450) play = true;  // tapped twice: played
         sel = at, g_tapRow = row, g_tapMs = NowMs();
@@ -96,7 +96,7 @@ void Draw() {
     if (chosen && chosen->pack)  // its pack's title and author under the list, as the PC's window shows them
         for (const auto& p : anims::kPacks)
             if (!strcmp(p.file, chosen->pack))
-                ui::Text(cx, cy + kRows * (rowH * 0.8f + 10 * s) + 6 * s, Format("%s · %s", English() ? p.en : p.ru, p.author),
+                ui::Text(cx, cy + kRows * (rowH * 0.8f + 10 * s) + 6 * s, Format("%s · %s", TR(p.ru, p.en), p.author),
                          0.03f, kSaMuted);
 
     // the preview: a copy of CJ playing the chosen one (a pair with the nearest other player's), turned by a finger across it

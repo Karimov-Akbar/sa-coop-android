@@ -59,22 +59,22 @@ final class SavesPage extends Page {
         ui.body(ui.fit(ui.text, Ui.BODY, Tr.t("Сохранён ", "Saved ") + Saves.when(s.time), room), x, y, Ui.GRAY);
         y += Ui.BODY * 1.45f + 4;
         if (copies.isEmpty()) return;
-        ui.text(ui.menu, 11.04f, 1.3f, ui.fit(ui.menu, 11.04f, Tr.t("Копии перед игрой", "Copies before a game"), room), x, y, Ui.DIM, 0);
+        ui.text(ui.menu, 11.04f, 1.3f, ui.fit(ui.menu, 11.04f, Tr.t("Резервные копии", "Backups"), room), x, y, Ui.DIM, 0);
         y += 24;
         for (int i = 0; i < Math.min(3, copies.size()); ++i) {
             Saves.Copy c = copies.get(i);
             if (ui.hit(x - 10, y - 4, room + 10, 27)) {
                 boolean ok = Saves.restore(app.files(), app.coopDir, chosen, c);
                 app.sound(ok ? "select" : "error");
-                note = ok ? Tr.t("Слот ", "Slot ") + chosen + Tr.t(" возвращён. Прежнее сохранение лежит в копиях.", " is back. The save it had is among the copies.")
-                          : Tr.t("Не получилось вернуть копию.", "The copy did not go back.");
+                note = ok ? Tr.t("Слот ", "Slot ") + chosen + Tr.t(" восстановлен. Прежнее сохранение тоже есть в копиях.", " is restored. The previous save is among the backups too.")
+                          : Tr.t("Не удалось восстановить копию.", "Could not restore the backup.");
                 noteColour = ok ? Ui.SELECTED : Ui.ERROR;
                 app.hostSlot = chosen;
                 shown();
                 return;
             }
             boolean on = ui.pressing(x - 10, y - 4, room + 10, 27);
-            ui.body(ui.fit(ui.text, Ui.BODY, Tr.t("Вернуть: ", "Put back: ") + Saves.when(c.time), room), x, y, on ? Ui.SELECTED : Ui.GRAY);
+            ui.body(ui.fit(ui.text, Ui.BODY, Tr.t("Восстановить: ", "Restore: ") + Saves.when(c.time), room), x, y, on ? Ui.SELECTED : Ui.GRAY);
             y += 27;
         }
     }

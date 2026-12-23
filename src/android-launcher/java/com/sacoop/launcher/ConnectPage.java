@@ -42,9 +42,9 @@ final class ConnectPage extends Page {
     private void linkQuestion(Ui ui) {
         long now = System.nanoTime() / 1000000;
         if (linkShown == 0) linkShown = now;
-        ui.title(Tr.t("Вход по ссылке", "Join by a link"));
-        ui.bodyWrapped(Tr.t("Попроситься в игру по ссылке? Хост увидит ваш ник и решит, впустить ли вас.",
-                            "Ask to join by the link? The host will see your nickname and decide whether to let you in."),
+        ui.title(Tr.t("Вход по ссылке", "Joining by link"));
+        ui.bodyWrapped(Tr.t("Попроситься в игру по ссылке?", "Ask to join by this link?") + " "
+                       + Tr.t("Хост увидит ваш ник и решит, впускать ли вас.", "The host will see your nickname and decide whether to let you in."),
                        60, 100, ui.W - 120, Ui.GRAY);
         boolean yes = ui.item(Tr.t("Да", "Yes"), 0, 170, Ui.ITEM, false), no = ui.item(Tr.t("Нет", "No"), 0, 222, Ui.ITEM, false);
         if (no) app.activity.screen.back();
@@ -110,9 +110,9 @@ final class ConnectPage extends Page {
         float top = 232, bottom = Ui.H - Ui.BACK_H - 4, rowH = 46;
         List<Lobby.Game> list = games;
         if (list.isEmpty()) {
-            String s = listState == 0 ? Tr.t("Ищем открытые игры...", "Looking for open games...")
-                     : listState < 0 ? Tr.t("Нет связи с сервером списка.", "No connection to the list's server.")
-                                     : Tr.t("Открытых игр сейчас нет.", "No open games now.");
+            String s = listState == 0 ? Tr.t("Загружаем список...", "Loading the list...")
+                     : listState < 0 ? Tr.t("Не удалось загрузить список: нет связи с его сервером.", "Could not load the list: no connection to its server.")
+                                     : Tr.t("Открытых игр пока нет.", "There are no open games yet.");
             ui.body(s, 60, top + 10, Ui.DIM);
             return;
         }
@@ -134,7 +134,7 @@ final class ConnectPage extends Page {
             float mid = y + rowH / 2;
             ui.text(ui.input, Ui.INPUT, 1.3f, ui.fit(ui.input, Ui.INPUT, g.host, 210), 60, mid - Ui.INPUT * 1.3f / 2, colour, 0);
             String mission = g.compatible() ? (g.mission.isEmpty() ? "-" : g.mission)
-                                            : Tr.t("Другая версия: ", "Another version: ") + g.modVersion;
+                                            : Tr.t("Другая версия мода: ", "Different mod version: ") + g.modVersion;
             float mw = listW - 60 - 220 - 150 - 80;
             ui.text(ui.text, Ui.BODY, 1.45f, ui.fit(ui.text, Ui.BODY, mission, mw - 10), 280, mid - Ui.BODY * 1.45f / 2, colour, 0);
             ui.text(ui.menu, Ui.CARD, 1.2f, g.players + Tr.t(" из ", " of ") + g.max, 280 + mw, mid - Ui.CARD * 1.2f / 2, colour, 0);
@@ -142,8 +142,8 @@ final class ConnectPage extends Page {
             if (sel) ui.image("cross.png", 14, y - 5, 34, 56, 255);
             if (ui.hit(0, Math.max(y, top), listW, Math.min(y + rowH, bottom) - Math.max(y, top)) && !waiting) {
                 focus = LIST + i;
-                if (!g.compatible()) fail(Tr.t("У хоста другая версия мода: ", "The host has another version of the mod: ") + g.modVersion);
-                else if (g.players >= g.max) fail(Tr.t("В этой игре нет мест.", "This game is full."));
+                if (!g.compatible()) fail(Tr.t("Другая версия мода: ", "Different mod version: ") + g.modVersion);
+                else if (g.players >= g.max) fail(Tr.t("В этой игре нет свободных мест.", "This game is full."));
                 else ask(g);
             }
         }
@@ -152,11 +152,11 @@ final class ConnectPage extends Page {
 
     private void ask(Lobby.Game g) {
         if (!Native.OK) {
-            fail(Tr.t("В этой сборке заявки не работают. Войдите по коду хоста.", "Requests do not work in this build. Join by the host's code."));
+            fail(Tr.t("В этой сборке заявки не работают. Войдите по коду хоста.", "Requests do not work in this build. Join with the host's code."));
             return;
         }
         app.sound("select");
-        say(Tr.t("Заявка отправлена. Ждём ответа хоста", "Request sent. Waiting for the host") + (g.host.isEmpty() ? "" : " " + g.host) + ".",
+        say(Tr.t("Заявка отправлена. Ждём ответа хоста ", "The request has been sent. Waiting for the host ") + (g.host.isEmpty() ? "" : " " + g.host) + ".",
             Ui.SELECTED);
         sending = true;
         String nick = app.nick();
@@ -166,7 +166,7 @@ final class ConnectPage extends Page {
             app.post(() -> {
                 sending = false;
                 request = r;
-                if (r == null) fail(Tr.t("Заявка не отправилась. Проверьте интернет.", "The request was not sent. Check the Internet."));
+                if (r == null) fail(Tr.t("Не удалось отправить заявку. Проверьте интернет.", "Could not send the request. Check the internet."));
                 app.activity.screen.invalidate();
             });
         });
@@ -187,17 +187,17 @@ final class ConnectPage extends Page {
         request = null;
         app.note("the host " + (r.answer == 1 ? "let us in" : r.answer == 0 ? "refused" : "did not answer"));
         if (r.answer == 1) start(r.code, r.password);
-        else if (r.answer == 0) fail(who(r.game) + Tr.t(" не принял заявку.", " did not let you in."));
-        else fail(who(r.game) + Tr.t(" не ответил. Попробуйте ещё раз или войдите по коду.", " did not answer. Try again or join by the code."));
+        else if (r.answer == 0) fail(who(r.game) + Tr.t(" отклонил вашу заявку.", " declined your request."));
+        else fail(who(r.game) + Tr.t(" не ответил. Попробуйте ещё раз или попросите код.", " did not answer. Try again or ask for the code."));
     }
 
     private void join(String c) {
         focus = JOIN;
         int kind = c.isEmpty() || !Native.OK ? 1 : Native.codeKind(c);
         if (kind == 3) {
-            fail(Tr.t("Это код прошлой версии мода. Попросите хоста обновить мод.", "This is a code of an older version of the mod. Ask the host to update it."));
+            fail(Tr.t("Это код от старой версии мода. Попросите хоста обновить мод.", "This code is from an older version of the mod. Ask the host to update the mod."));
         } else if (kind == 0 && c.indexOf('.') < 0) {  // with a dot it may be a name of an address: the mod asks for it
-            fail(Tr.t("Это не код приглашения. В коде 20 знаков, вставьте его целиком.", "This is not an invite code. It has 20 characters, paste the whole code."));
+            fail(Tr.t("Это не код приглашения. В нём 20 знаков, вставьте его целиком.", "This is not an invite code. A code has 20 characters. Paste all of it."));
         } else {
             start(c, password);
         }
@@ -222,7 +222,7 @@ final class ConnectPage extends Page {
                 break;
             }
         if (found.isEmpty()) {
-            fail(Tr.t("В буфере обмена нет кода приглашения.", "No invite code in the clipboard."));
+            fail(Tr.t("В буфере обмена нет кода приглашения.", "There is no invite code in the clipboard."));
             return;
         }
         app.stopEdit();

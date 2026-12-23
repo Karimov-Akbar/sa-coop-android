@@ -10,7 +10,7 @@ namespace coop::connect {
 
 // the skins', the animations' and the cheats' windows (the PC's F4 and U; the PC has no window of cheats: its players
 // type them), set by the app: the window closes and that one opens
-extern std::function<void()> onSkins, onAnims, onCheats;
+extern std::function<void()> onSkins, onAnims, onCheats, onScripts;
 
 // in CHud::Draw: the button, and the window when it is open; inMenu: over the game's main menu with no game running
 // (MobileMenu::Render), as the PC's F9 opens in its menu: the button and the window alone, no skins or animations there

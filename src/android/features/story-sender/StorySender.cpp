@@ -102,6 +102,7 @@ struct Mission {
     int32_t moneyAtStart = 0;
     bool passed = false;          // its "MISSION PASSED" came
     std::string passedBefore;     // CStats::LastMissionPassedName at its start
+    bool credits = false;         // the story's credits roll (Credits)
 } g_m;
 bool g_scriptBlack = false, g_wide = false;
 float g_fadeSec = 0.5f;
@@ -500,7 +501,7 @@ void HookCorona(uint64_t id, void* ent, uint8_t r, uint8_t g, uint8_t b, uint8_t
 // CGame::currArea. The flags of CCamera this build has 6 bytes further than the PC (CCamera::Restore writes
 // m_bLookingAtPlayer and m_bLookingAtVector at 0x31, CCamera::Process clears m_bJust_Switched at 0x30, CCam::Process
 // m_bPlayerIsInGarage at 0x2C), the active cam at 0x5F, the cams from 0x178 by 0x228, a cam's mode at +0x0E.
-enum : uint8_t { SCENE_SAMPLE = 1, SCENE_END = 2 };
+enum : uint8_t { SCENE_SAMPLE = 1, SCENE_END = 2, SCENE_CREDITS = 3 };
 enum : uint8_t { SCENE_WIDE = 1, SCENE_CONTROL_OFF = 2 };
 constexpr int kJustSwitched = 0x30, kLookingAtPlayer = 0x31, kActiveCam = 0x5F, kCams = 0x178, kCamSize = 0x228, kCamMode = 0x0E;
 constexpr uint16_t kModeFlyby = 17;
@@ -801,15 +802,20 @@ void HookAudioOnObject(void* engine, uint8_t slot, void* e) {
 // pick up, carries it and puts it down with its owner, and our mission counts it as our player's (host-rules:
 // PartnerHolds). In "New Model Army" a partner's RC Goblin carries barrels and planks on a magnet as ours does (MAGNET).
 enum : uint8_t { REMOVE_GONE = 0, REMOVE_BROKE = 1 };
-// the PC's flags: liftable, in our player's hands, no collision, one our player's gun locks onto, one of main.scm's own
-enum : uint8_t { OBJ_LIFTABLE = 1, OBJ_HELD_HOST = 2, OBJ_NO_COLLISION = 4, OBJ_TARGET = 8, OBJ_SCM = 16 };
-// G_OBJ_HOLD: 3 its enter pressed (a PC's: its put down), 5 it is on that player's magnet, 6 its put down began
-enum : uint8_t { HOLD = 1, RELEASE = 2, HOLD_ENTER = 3, HOLD_DENY = 4, MAGNET = 5, HOLD_PUT = 6 };
+// the PC's flags: liftable, in our player's hands, no collision, one our player's gun locks onto, one of main.scm's own,
+// one a car knocks away (Loose)
+enum : uint8_t { OBJ_LIFTABLE = 1, OBJ_HELD_HOST = 2, OBJ_NO_COLLISION = 4, OBJ_TARGET = 8, OBJ_SCM = 16, OBJ_LOOSE = 32 };
+// G_OBJ_HOLD: 3 its enter pressed (a PC's: its put down), 5 it is on that player's magnet, 6 its put down began, 7 that
+// player's car knocked its copy away: where that is, until it lies still
+enum : uint8_t { HOLD = 1, RELEASE = 2, HOLD_ENTER = 3, HOLD_DENY = 4, MAGNET = 5, HOLD_PUT = 6, PUSH = 7 };
 // CObject of this build (the PC's + 0x64): m_nObjectFlags 0x1A4 (0x2000 bIsLiftable, 0x200 bIsTargetable),
 // m_nLastWeaponDamage 0x1AC (CObject::ObjectDamage writes it), m_fScale 0x1C0; CEntity's flags 0x28 (1 bUsesCollision,
 // 0x80 bIsVisible)
 constexpr int kObjectFlags = 0x1A4, kLastWeapon = 0x1AC, kScale = 0x1C0, kEntityFlags = 0x28, kObjectType = 0x1A0;
 constexpr uint32_t kLiftable = 0x2000, kTargetable = 0x200;
+// CPhysical: m_nPhysicalFlags (4 bDisableCollisionForce, with 0x2000 FREEZE_OBJECT_POSITION), m_vecMoveSpeed,
+// m_vecTurnSpeed, m_fDamageIntensity; CObject::m_pObjectInfo (CObjectData::SetObjectData, 4 bytes off its alignment)
+constexpr int kPhysicalFlags = 0x64, kMoveSpeed = 0x68, kTurnSpeed = 0x74, kDamage = 0x124, kObjectInfo = 0x1C4;
 struct NetObj {
     int handle = -1;
     void* obj = nullptr;
@@ -825,6 +831,7 @@ struct NetObj {
     uint64_t heldMs = 0;      // since then
     uint64_t putDownMs = 0;   // its copy was told to put it down, as its owner did
     uint8_t magnetBy = 0xFF;  // the player whose toy's magnet carries it
+    uint64_t pushedMs = 0;    // the last PUSH of it
 };
 std::map<uint16_t, NetObj> g_objs;
 uint16_t g_nextObj = 1;
@@ -834,6 +841,7 @@ void (*UpdateRwMatrix)(void*) = nullptr;
 void (*UpdateRwFrame)(void*) = nullptr;
 void (*WorldRemove)(void*) = nullptr;
 void (*WorldAdd)(void*) = nullptr;
+void (*SetIsStatic)(void*, bool) = nullptr;  // CObject's
 int (*GetVehicleRef)(void*) = nullptr;
 
 // What a ped carries: its hold task's, or its pick up's or put down's (TASK_SIMPLE_HOLD_ENTITY 307, _PICKUP_ENTITY 308,
@@ -899,6 +907,15 @@ void Place(void* o, const Vec3& at, const proto::WireQuat& rot) {
     UpdateRwFrame(o);
     WorldAdd(o);
 }
+// What only a car moves (the PC's Loose): heavy (the panes of glass have a mass of 9999), not smashed by a hit, not frozen
+// by the script, its uproot limit one a car gets over. Of the missions' objects these are the wrecks on the streets of "End
+// of the Line" (la_fuckcar1, la_fuckcar2) and nothing else: this build's object.dat has the PC's numbers.
+bool Loose(void* o) {
+    void* info = Field<void*>(o, kObjectInfo);  // +0x00 mass, +0x14 uproot limit, +0x1C collision damage effect
+    if (!info || !SetIsStatic || (Field<uint32_t>(o, kPhysicalFlags) & 4)) return false;
+    float mass = Field<float>(info, 0x00), uproot = Field<float>(info, 0x14);
+    return mass >= 1000.0f && mass < 9000.0f && uproot > 0.0f && uproot <= 200.0f && !Field<uint8_t>(info, 0x1C);
+}
 void TakeObjectBaseline() {
     g_objBaseline.clear();
     for (int h : game::PoolHandles("_ZN6CPools14ms_pObjectPoolE")) g_objBaseline.insert(h);
@@ -914,6 +931,7 @@ uint8_t FlagsOf(void* o) {
     if (Held(FindPlayerPed(-1)) == o) r |= OBJ_HELD_HOST;
     if (!(Field<uint8_t>(o, kEntityFlags) & 1)) r |= OBJ_NO_COLLISION;
     if (f & kTargetable) r |= OBJ_TARGET;
+    if (Loose(o)) r |= OBJ_LOOSE;
     return r;
 }
 // What an object of ours rides, after its state's fields (the PC's WriteRide, 29.11): the vehicle's model and place, and
@@ -1075,6 +1093,29 @@ void PartnerHold(uint8_t from, uint8_t op, uint16_t id, Reader& r) {
         Cmd(0x0681).I(no.handle).I(th).F(0.0f).F(0.0f).F(-1.2f).F(0.0f).F(MagnetTurn(no.model)).F(0.0f).Run();  // ATTACH_OBJECT_TO_CAR
         Cmd(0x050E).I(no.handle).I(th).Run();  // SORT_OUT_OBJECT_COLLISION_WITH_CAR, as zero4
         LOGI("Mission object %04X: on player %d's magnet", id, from);
+        return;
+    }
+    if (op == PUSH) {
+        Vec3 p = r.Vec();
+        proto::WireQuat q;
+        q.Read(r);
+        Vec3 v = r.Vec(), t = r.Vec();
+        bool moving = r.U8() != 0;
+        auto ok = [](const Vec3& a, float most) {
+            return std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.z) && std::fabs(a.x) <= most &&
+                   std::fabs(a.y) <= most && std::fabs(a.z) <= most;
+        };
+        if (!r.Ok() || !ok(p, 1e5f) || !ok(v, 5.0f) || !ok(t, 5.0f) || !Loose(no.obj) || Broken(no.obj) ||
+            Field<void*>(no.obj, kAttachedTo) || Dist(Pos(no.obj), {p.x, p.y, p.z}) > 100.0f)
+            return;
+        if (NowMs() - no.pushedMs > 2000) LOGI("Mission object %04X: knocked away by player %d's car", id, from);
+        no.pushedMs = NowMs();
+        bool isStatic = (Field<uint8_t>(no.obj, kEntityFlags) & 4) != 0;  // CEntity::m_bIsStatic
+        if (isStatic == moving) SetIsStatic(no.obj, !moving);
+        Place(no.obj, p, q);  // on the moving list, or off it, by that
+        Field<CVector>(no.obj, kMoveSpeed) = moving ? CVector{v.x, v.y, v.z} : CVector{};
+        Field<CVector>(no.obj, kTurnSpeed) = moving ? CVector{t.x, t.y, t.z} : CVector{};
+        if (!moving) Field<float>(no.obj, kDamage) = 0.0f;  // a still one keeps its last, and a weaker hit is not recorded
         return;
     }
     if (op == RELEASE || op == HOLD_ENTER || op == HOLD_PUT) {
@@ -1594,8 +1635,10 @@ void MissionEnded() {
     Writer bw(proto::G_BLIP);
     bw.U8(BLIP_CLEAR);
     s.Send(proto::CH_RELIABLE, bw);
-    s.Send(proto::CH_RELIABLE, Writer(proto::G_MISSION_END));
     std::string passed = g_lastPassed ? std::string(g_lastPassed, strnlen(g_lastPassed, 8)) : std::string();
+    Writer end(proto::G_MISSION_END);
+    if (passed != g_m.passedBefore) end.Str(passed, 8);  // passed: the partners' stats name it too (the PC's)
+    s.Send(proto::CH_RELIABLE, end);
     // a failed attempt pays the partner nothing: the money our player picked up in it was no reward (the PC's)
     if (int32_t earned = Money() - g_m.moneyAtStart; earned > 0 && (g_m.passed || passed != g_m.passedBefore)) {
         Writer rw(proto::G_MISSION_REWARD);
@@ -1653,6 +1696,7 @@ void Install() {
     ScriptEvent = Fn<void (*)(void*, int, void*, bool)>("_ZN19CEventScriptCommandC1EiP5CTaskb");
     ScriptEventGone = Fn<void (*)(void*)>("_ZN19CEventScriptCommandD1Ev");
     AddEvent = Fn<void* (*)(void*, void*, bool)>("_ZN11CEventGroup3AddER6CEventb");
+    SetIsStatic = Fn<void (*)(void*, bool)>("_ZN7CObject11SetIsStaticEb");
     GetVehicleRef = Fn<int (*)(void*)>("_ZN6CPools13GetVehicleRefEP8CVehicle");
     UpdateRwMatrix = Fn<void (*)(void*)>("_ZN7CEntity14UpdateRwMatrixEv");
     UpdateRwFrame = Fn<void (*)(void*)>("_ZN7CEntity13UpdateRwFrameEv");
@@ -1804,7 +1848,8 @@ void Update() {
         // (CPhysical's bDontApplySpeed, 0x2000 of +0x64, set by FREEZE_CAR_POSITION alone).
         void* car = (Field<uint8_t>(me, 0x585) & 1) ? Field<void*>(me, 0x708) : nullptr;  // bInVehicle, m_pVehicle
         bool frozenCar = car && (Field<uint32_t>(car, 0x64) & 0x2000);
-        if (g_moved.pending && !cs && !g_scriptBlack && !frozenCar) {
+        // Nor while the credits roll: CJ hangs frozen 45 m over the street, then over the map. After them he is by his house.
+        if (g_moved.pending && !cs && !g_scriptBlack && !frozenCar && !g_m.credits) {
             g_moved.pending = false;
             SendFollow(g_moved);
         }
@@ -1973,6 +2018,16 @@ void OnPeerResync(uint8_t) {  // its game started over: our objects again (its c
 }
 
 void CameraTaken() { g_scriptCam = Replicating(); }
+
+void Credits(bool on) {
+    if (!Replicating()) return;
+    g_m.credits = on;
+    Writer w(proto::G_SCENE_CAM);
+    w.U8(SCENE_CREDITS);
+    w.U8(on ? 1 : 0);
+    net::Net().Send(proto::CH_RELIABLE, w);
+    LOGI(on ? "The credits roll: the partners' too" : "The credits are over");
+}
 
 bool MissionSending() { return Sending(); }
 bool MissionThread(void* script) { return Hosting() && ThreadOfMission(script); }

@@ -10,7 +10,7 @@
 
 namespace coop::skygfx {
 
-void Install();    // OnModLoad
+void Install(bool otherFell);  // otherFell: the last start fell with another mod, SkyGFX is not to blame    // OnModLoad
 void Update();     // a frame of the game: the start reached it
 void Ran();        // the player quits the game from its menu: the start was fine, however short
 bool Bundled();    // its file is in this APK (the window's switch)

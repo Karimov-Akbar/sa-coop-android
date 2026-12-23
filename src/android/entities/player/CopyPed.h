@@ -52,6 +52,8 @@ void SetStats(uint8_t id, const uint8_t* block);
 // walked like a plain CJ on the other screens. Its set is asked for too, once a second (the PC's KeepWalkSet).
 void KeepWalkSets(bool now = false);  // now: at once, not a second after the last time
 void ForgetStats(uint8_t id);  // 0xFF: everyone's
+// Its owner's full health: 100 to 176 with the stat 24 (CStats::GetFatAndMuscleModifier), 100 with no stats yet
+float FullHealth(uint8_t id);
 void OnWorldGone();            // the world goes: the copies with it
 // Ours in the same block; false when the game's arrays are not found
 bool OurStats(uint8_t* block);

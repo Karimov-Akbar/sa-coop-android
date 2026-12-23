@@ -6,9 +6,11 @@ compiler, its registers and order are other.
 
     python -I tools/gen_map210.py <libGTASA.so 2.10 arm64> <libGame.so 2.11.311> src/android/features/aml-compat/Map210.cpp
 """
+import re
 import struct
 import sys
 from collections import defaultdict
+from difflib import SequenceMatcher
 
 SHT_SYMTAB, SHT_DYNSYM, SHT_RELA = 2, 11, 4
 STT_OBJECT, STT_FUNC = 1, 2
@@ -82,15 +84,40 @@ class Elf:
                 r_offset, r_info, r_addend = struct.unpack_from("<QQq", self.d, s[4] + i * 24)
                 t, si = r_info & 0xFFFFFFFF, r_info >> 32
                 out[r_offset] = (t, canon(symname(si)) if si else None, r_addend)
+        for n, s in self.secs:
+            if s[1] not in (19, 0x6FFFFF00):  # RELR (2.11.311 has its RELATIVE ones there): the addend lies in place
+                continue
+            at = 0
+            for i in range(s[5] // 8):
+                e, = struct.unpack_from("<Q", self.d, s[4] + i * 8)
+                if e & 1:
+                    places, at = [at + 8 * k for k in range(63) if e >> (k + 1) & 1], at + 63 * 8
+                else:
+                    places, at = [e], e + 8
+                for v in places:
+                    out[v] = (R_RELATIVE, None, self.word(v) | self.word(v + 4) << 32)
         return out
 
 
 def canon(name):
     """2.11.311 has GxtChar as short where 2.10 had unsigned short: CFont::PrintString(float, float, unsigned short*) is
-    ...EffPt in 2.10 and ...EffPs here (55 functions). Names are matched in this form on both sides."""
+    ...EffPt in 2.10 and ...EffPs here (55 functions), CFont::PrintChar(float, float, unsigned short) ...Efft and ...Effs.
+    Names are matched in this form on both sides (AmlCompat.cpp's Canon does the same)."""
     if not name or not name.startswith("_Z"):
         return name
-    return name.replace("PKt", "PKs").replace("Pt", "Ps")
+    name = name.replace("PKt", "PKs").replace("Pt", "Ps")
+    m = re.match(r"_ZN[KVr]*((?:\d+[A-Za-z_]\w*?)+?)E([a-z]*t[a-z]*)$", name)  # only parameters of plain types
+    return name[:m.start(2)] + m.group(2).replace("t", "s") if m and nested(m.group(1)) else name
+
+
+def nested(part):
+    """`part` is whole <length><name> pieces"""
+    while part:
+        m = re.match(r"\d+", part)
+        if not m or len(part) < m.end() + int(m.group()):
+            return False
+        part = part[m.end() + int(m.group()):]
+    return True
 
 
 def sx(v, bits):
@@ -164,6 +191,25 @@ def unique(pairs):
     return sorted((a, next(iter(bs))) for a, bs in seen.items() if len(bs) == 1)
 
 
+# calls whose order differs, paired by the code around them by hand
+REVIEWED = {
+    0x266524: 0x79450C,  # RQ_Command_rqTargetCreate: glRenderbufferStorage of the colour
+    0x4E6634: 0x4A718C, 0x4E6A04: 0x4A6F64,  # CPhysical::ApplyCollision: the force on the second of the two
+    0x4A0E94: 0x4552BC, 0x4A1258: 0x4555E8,  # CCam::Process_FollowCar_SA: FindPlayerVehicle
+    0x4EF414: 0x4AF024,  # CPlayerInfo::Process: CPad::ExitVehicleJustDown
+    0x699418: 0x6CC5A4,  # CPlane::ProcessControl: IsReleased, IsJustPressed here
+    0x6C8564: 0x5D0104, 0x6C84F8: 0x5D0CDC,  # CEntity::ProcessLightsForEntity: CPointLights::AddLight
+    0x6C6300: 0x5CE60C,  # CCoronas::Render: RwRenderStateSet
+}
+
+# variables 2.10 keeps a name for and this build does not, found by the code that uses them: (place, size, place here)
+VARIABLES = [
+    (0xBBB950, 4, 0x9F9768),  # CCamera::Process: DrunkRotation
+    (0xC20E90, 1, 0xA65EF0),  # CHud::Draw: DisplayedHelperTextForTripSkip
+    (0xC32718, 2048, 0xBFFC40),  # CObject::Render: gStoredMaterials
+]
+
+
 def build(p210, p211):
     old, new = Lib(p210, True), Lib(p211, False)
     funcs = unique((v, new.func_by_name[n][0]) for v, sz, n in old.funcs if n in new.func_by_name and n in new.exported)
@@ -172,6 +218,7 @@ def build(p210, p211):
         if n in new.obj_by_name and n in new.exported:
             nv, nsz = new.obj_by_name[n]
             objects.append((v, min(sz, nsz), nv))
+    objects += VARIABLES
     # one variable per place: two names at one start with two places here, or one inside another, are left out
     by_start = {}
     for o in objects:
@@ -242,7 +289,10 @@ def build(p210, p211):
         if name and new_rel_name.get(there) == name:
             slots.append((off, there, 0))
     slots.sort()
-    # calls: the k-th to a name in a function, when both builds have as many
+    # calls: the k-th to a name in a function, when both builds have as many. Of several to one name the k-th here may be
+    # another one (21.12: RQ_Command_rqTargetCreate makes its colour buffer first here, its depth buffer first in 2.10, and
+    # JPatch's NOP of the first fell on the second), so where the two do not call the same names in the same order, such a
+    # call is kept only when the two orders, laid over each other, pair the same two with a neighbour of theirs
     calls = []
     for v, sz, n in old.funcs:
         g = new.func_by_name.get(n)
@@ -252,6 +302,10 @@ def build(p210, p211):
         if not c10:
             continue
         c11 = new.calls(*g)
+        k10, k11, laid = [c[1:] for c in c10], [c[1:] for c in c11], None
+        if k10 != k11:
+            laid = {c10[i + k][0]: c11[j + k][0] for i, j, m in SequenceMatcher(None, k10, k11, False).get_matching_blocks()
+                    if m > 1 for k in range(m)}
         by10, by11 = defaultdict(list), defaultdict(list)
         for a, k, nm in c10:
             by10[(k, nm)].append(a)
@@ -260,12 +314,37 @@ def build(p210, p211):
         for key, sites in by10.items():
             there = by11.get(key, [])
             if len(there) == len(sites):
-                calls.extend(zip(sites, there))
-    calls = unique(calls)
-    return old, new, funcs, objects, slots, named, calls
+                calls.extend((a, b) for a, b in zip(sites, there)
+                             if a not in REVIEWED and (laid is None or len(sites) == 1 or laid.get(a) == b))
+    calls = unique(calls + list(REVIEWED.items()))
+    # texts of the game (.rodata) found once in each build: a mod that writes another one over them
+    t10, t11 = texts(old.e), texts(new.e)
+    strings = sorted((v[0], len(s), t11[s][0]) for s, v in t10.items() if len(v) == 1 and len(t11.get(s, ())) == 1)
+    # what 2.10 exported and this build does not, and the functions of 2.10 with no place here: a mod gets an address of
+    # 2.10's for them, not a null it writes to or calls (AmlCompat.cpp, Copy)
+    placed = {a for a, _ in funcs}
+    dyn = {(n, v) for n, v, sz, t, b in old.e.symbols(SHT_DYNSYM) if t in (STT_FUNC, STT_OBJECT) and sz > 0
+           and not re.match(r"_ZN?K?S[tabsio]|_ZT[ISV]N?S|_ZN?K?9__gnu|_ZN10__cxx|__cxa|_Zn|_Zd", n)}
+    gone = sorted((n, v) for n, v in dyn if canon(n) not in new.exported and n not in new.exported)
+    lost = sorted({v for v, sz, n in old.funcs} - placed)
+    return old, new, funcs, objects, slots, named, calls, strings, gone, lost
 
 
-def emit(out, old, new, funcs, objects, slots, named, calls):
+def texts(e):
+    """{text: [its places]} of .rodata: 3 and more printable characters between two zeros"""
+    lo, hi = e.range_of(".rodata")
+    for v, o, f, _ in e.loads:
+        if v <= lo < v + f:
+            d = e.d[o + lo - v:o + hi - v]
+    out, i = {}, 0
+    while (j := d.find(b"\0", i)) >= 0:
+        if j - i >= 3 and all(32 <= c < 127 or c in (9, 10, 13) for c in d[i:j]):
+            out.setdefault(d[i:j], []).append(lo + i)
+        i = j + 1
+    return out
+
+
+def emit(out, old, new, funcs, objects, slots, named, calls, strings, gone, lost):
     got = sorted(old.got)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("// Generated by tools/gen_map210.py from libGTASA.so 2.10 (arm64) and libGame.so 2.11.311: do not edit.\n")
@@ -292,6 +371,14 @@ def emit(out, old, new, funcs, objects, slots, named, calls):
         f.write("};\nconst size_t kNamedSlotCount = sizeof kNamedSlots / sizeof kNamedSlots[0];\n")
         table("const uint32_t kCalls[][2]", calls, "{0x%X, 0x%X},", 6)
         f.write("const size_t kCallCount = sizeof kCalls / sizeof kCalls[0];\n")
+        table("const uint32_t kTexts[][3]", strings, "{0x%X, %d, 0x%X},", 6)
+        f.write("const size_t kTextCount = sizeof kTexts / sizeof kTexts[0];\n")
+        f.write("const Named kGone[] = {\n")
+        for n, off in gone:
+            f.write('    {0x%X, "%s"},\n' % (off, n))
+        f.write("};\nconst size_t kGoneCount = sizeof kGone / sizeof kGone[0];\n")
+        table("const uint32_t kLost[]", lost, "0x%X,", 12)
+        f.write("const size_t kLostCount = sizeof kLost / sizeof kLost[0];\n")
         f.write("\n}  // namespace coop::amlcompat::map210\n")
 
 
@@ -299,5 +386,6 @@ if __name__ == "__main__":
     p210, p211, out = sys.argv[1:4]
     r = build(p210, p211)
     emit(out, *r)
-    _, _, funcs, objects, slots, named, calls = r
-    print("functions %d, variables %d, slots %d (+%d by name), calls %d" % (len(funcs), len(objects), len(slots), len(named), len(calls)))
+    _, _, funcs, objects, slots, named, calls, strings, gone, lost = r
+    print("functions %d, variables %d, slots %d (+%d by name), calls %d, texts %d, names gone %d, functions without a place %d"
+          % tuple(map(len, (funcs, objects, slots, named, calls, strings, gone, lost))))

@@ -113,7 +113,7 @@ const Row kRows[] = {
     {PEOPLE, 22, "Люди нападают на вас", "A bounty on your head"},               // EVERYBODYATTACKSPLAYER
     {PEOPLE, 48, "Люди стреляют в вас ракетами", "People attack you with rockets"},  // VILLAGEPEOPLE
     {PEOPLE, 23, "У всех людей оружие", "Everyone is armed"},                    // WEAPONSFORALL
-    {PEOPLE, 21, "Люди дерутся клюшками", "People riot with golf clubs"},        // MAYHEM
+    {PEOPLE, 21, "Люди дерутся друг с другом", "People fight each other"},       // MAYHEM
     {PEOPLE, 77, "Беспорядки", "Riot"},                                          // RIOT
     {PEOPLE, 50, "Банды повсюду", "Gang members everywhere"},                    // GANGS
     {PEOPLE, 51, "Банды правят улицами", "Gangs rule the streets"},              // GANGLAND
@@ -149,7 +149,7 @@ const char* KindName(int k) {
     }
 }
 
-const char* Name(const Row& r) { return English() ? r.en : r.ru; }
+const char* Name(const Row& r) { return TR(r.ru, r.en); }
 
 void Close() {
     g_open = false;
@@ -188,7 +188,7 @@ void Draw() {
     float x = (SW - W) * 0.5f, y = SH * 0.07f, pad = 50.0f * s, cx = x + pad, cw = W - pad * 2;
     float rowH = 80.0f * s;
     ui::Rect(0, 0, SW, SH, 0x99000000);
-    float cy = Panel(x, y, W, H, TR("Чит-коды", "Cheats"));
+    float cy = Panel(x, y, W, H, TR("Чит-коды", "Cheat codes"));
     // each tab as wide as its name, the row filling the panel, the names smaller when they do not fit (30.11: "All
     // vehicles" in an equal share ran over its neighbours)
     float tabGap = 14 * s, tabPad = 28 * s, size = 0.032f, names = 0;

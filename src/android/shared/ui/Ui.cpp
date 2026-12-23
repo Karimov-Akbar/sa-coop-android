@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "common/lib/i18n/I18n.h"
 #include "common/lib/util/Util.h"
 #include "shared/game/Game.h"
 #include "shared/ui/font/Font.h"
@@ -276,6 +277,26 @@ float TextWidth(const std::string& utf8, float size, Font font) {
     ToGame(utf8, buf, 512, RussianFont());
     Style(size, 0xFFFFFFFF, font);
     return GetStringWidth(buf, 1, 0);
+}
+
+float Within(const std::string& utf8, float size, float room) {
+    float wide = TextWidth(utf8, size);
+    return wide > room && wide > 0.0f ? size * std::max(room, 1.0f) / wide : size;
+}
+
+std::vector<std::string> Lines(const std::string& utf8, float width, float size) {
+    std::vector<std::string> out;
+    std::wstring all = Utf8ToWide(utf8), line;
+    for (size_t at = 0; at < all.size();) {
+        size_t end = at + 1;  // the next piece: a word with the space after it, or up to where Chinese may be broken
+        while (end < all.size() && all[end - 1] != L' ' && !i18n::MayBreak(all[end - 1], all[end])) ++end;
+        std::wstring piece = all.substr(at, end - at);
+        if (!line.empty() && TextWidth(Trim(WideToUtf8(line + piece)), size) > width) out.push_back(Trim(WideToUtf8(line))), line.clear();
+        line += piece;
+        at = end;
+    }
+    if (!Trim(WideToUtf8(line)).empty()) out.push_back(Trim(WideToUtf8(line)));
+    return out;
 }
 
 float LineHeight(float size) { return font::Ready() ? LinePx(size) : size * ScreenH() * 1.15f; }

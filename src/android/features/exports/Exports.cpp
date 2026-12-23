@@ -166,7 +166,7 @@ void TakeDelivery(void* s, const Incoming& in) {
     int32_t room = kMaxMoney - std::max(0, Money());
     Cmd(0x0109).I(0).I(std::min(in.paid, std::max(room, 0))).Run();  // ADD_SCORE
     Show(s, shown);
-    chat::Add(Format(TR("Машина сдана на экспорт. Вам $%d.", "A car was exported. You get $%d."), in.paid), kSystem);
+    chat::Add(Format(TR("Машина сдана на экспорт. Вы получаете $%d.", "A car has been exported. You get $%d."), in.paid), kSystem);
     LOGI("The other player's export: car %d of list %d, $%d", in.car, in.list.stage, in.paid);
 }
 

@@ -69,7 +69,7 @@ final class Screen extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        app.activity.keepOn(app.data.state == GameData.State.DOWNLOADING || app.graphics.copying != null);
+        app.activity.keepOn(app.data.state == GameData.State.DOWNLOADING || app.graphics.copying != null || app.open.starting);
         int edits = app.activity.edits;
         boolean tapped = ui.tapX >= 0;
         frame(canvas);
@@ -85,6 +85,9 @@ final class Screen extends View {
 
     private void frame(Canvas canvas) {
         ui.begin(canvas, getWidth(), getHeight());
+        boolean waits = app.open.starting;  // a game is about to open: the page under its copying takes no taps
+        float x = ui.tapX, y = ui.tapY;
+        if (waits) ui.tapX = ui.tapY = -1;
         if (pages.size() > 1 && ui.backTapped()) {
             app.stopEdit();  // a field typed into takes the phone's Back first; this one closes the page
             back();
@@ -92,6 +95,11 @@ final class Screen extends View {
         Page p = pages.peek();
         if (p != null) p.draw(ui);
         if (pages.size() > 1) ui.back();
+        if (waits) {
+            ui.tapX = x;
+            ui.tapY = y;
+            app.open.draw(ui);
+        }
         ui.end();
     }
 

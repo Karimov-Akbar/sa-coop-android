@@ -55,6 +55,7 @@ extern void (*craneMoves)(int handle);
 extern void (*missionWanted)(bool clear, uint8_t stars);
 extern void (*missionTune)(uint16_t tune);  // our mission's PLAY_MISSION_PASSED_TUNE (story-sender)
 extern void (*cameraTaken)();               // our mission's command took the camera (story-sender)
+extern void (*credits)(bool on);            // our mission's START_CREDITS, STOP_CREDITS (story-sender)
 extern bool (*missionThread)(void* script);  // a thread our story mission started (story-sender)
 extern void (*noteThread)();                 // our mission (or its thread) started a thread (story-sender)
 extern bool (*joinedValet)();                // we joined another's valet shift (side-jobs)

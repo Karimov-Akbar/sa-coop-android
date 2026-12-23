@@ -282,25 +282,26 @@ void SetTalking(bool on) {
         return;
     }
     if (!ui::DialogsAvailable()) {  // AML 1.4.0: no activity to ask the player through
-        chat::Add(TR("Микрофон работает только с AML 1.5.0.", "The microphone needs AML 1.5.0."), kRed);
+        chat::Add(TR("Для микрофона нужен AML 1.5.0.", "The microphone needs AML 1.5.0."), kRed);
         return;
     }
     if (!HavePermission()) {
         aml->PushToJavaUIThread(RequestOnUi, nullptr);
-        chat::Add(TR("Разрешите игре доступ к микрофону и нажмите кнопку ещё раз.", "Let the game use the microphone and press the button again."),
+        chat::Add(TR("Разрешите игре доступ к микрофону и нажмите кнопку ещё раз.",
+                     "Allow the game to use the microphone and press the button again."),
                   kSystem);
         return;
     }
     if (!StartCapture()) {
-        chat::Add(TR("Микрофон не включился. Возможно, в этой копии игры нет разрешения на запись звука.",
-                     "The microphone did not start. This copy of the game may have no permission to record sound."),
+        chat::Add(TR("Микрофон не включился. Возможно, у этой копии игры нет разрешения на запись звука.",
+                     "The microphone did not start. This copy of the game may not have permission to record sound."),
                   kRed);
         LOGE("Voice: the recorder could not start");
         return;
     }
     g_talking = true;
     g_enc = {};
-    chat::Add(TR("Микрофон включён: вас слышат другие игроки.", "The microphone is on: the other players hear you."), kSystem);
+    chat::Add(TR("Микрофон включён. Другие игроки вас слышат.", "The microphone is on. The other players can hear you."), kSystem);
     LOGI("Voice: microphone on");
 }
 

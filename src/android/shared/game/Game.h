@@ -42,7 +42,7 @@ inline T& Field(const void* base, int off) {
 // FIRE_MANAGER: gFireManager (CFireManager: 60 CFire of 0x38 bytes from its start)
 // PROJECTILE_INFO: gaProjectileInfo (32 CProjectileInfo of 0x38 bytes)
 // CHEAT_WARNED: CCheat::AddToCheatString's own bool: its warning YOUCHTD was shown after a cheat turned on, once a run
-enum class Unexported { PLAYER_CLOTHES, ENEX_POOL, RADIO, FIRE_MANAGER, PROJECTILE_INFO, CHEAT_WARNED };
+enum class Unexported { PLAYER_CLOTHES, ENEX_POOL, RADIO, FIRE_MANAGER, PROJECTILE_INFO, CHEAT_WARNED, MENU_CONTROLS };
 uintptr_t Address(Unexported what);
 // One of RpAnimBlendClumpUpdateAnimations' five frame callbacks (skinned, not skinned, their compressed kinds, off screen):
 // local functions of the library, by their places in this build (app/patches)

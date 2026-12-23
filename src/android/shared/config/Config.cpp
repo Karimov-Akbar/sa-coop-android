@@ -9,9 +9,6 @@
 
 namespace coop {
 
-static bool g_english = false;
-bool English() { return g_english; }
-void SetEnglish(bool english) { g_english = english; }
 
 Config& Cfg() {
     static Config c;
@@ -27,14 +24,18 @@ void Config::Load(const std::string& folder) {
         port = (uint16_t)ini.GetInt("net", "port", port);
         nick = SanitizeNickname(ini.Get("net", "nick", nick));
         password = ini.Get("net", "password", password);
-        english = ini.GetBool("game", "english", english);
+        // the PC's key; a file made before 0.3.6.1 says only [game] english, and one with neither was Russian
+        std::string language = ini.Get("player", "language", "");
+        i18n::Use(i18n::FromCode(!language.empty() ? language : ini.GetBool("game", "english", false) ? "en" : "ru"));
         gps = ini.GetBool("game", "gps", gps);
+        jpatch = ini.GetBool("jpatch", "enabled", jpatch);
         skygfx = ini.GetBool("skygfx", "enabled", skygfx);
         skygfxFilter = std::clamp(ini.GetInt("skygfx", "filter", skygfxFilter), -1, 3);
         partnerArrow = ini.GetBool("game", "partner_arrow", partnerArrow);
         partnerBlip = ini.GetBool("game", "partner_blip", partnerBlip);
-        nameTags = ini.GetBool("game", "name_tags", nameTags);
+        nameTags = ini.Get("game", "name_tags", "") == "2" ? TAGS_HEALTH : ini.GetBool("game", "name_tags", true) ? TAGS_ALL : TAGS_NONE;
         noPauseMenu = ini.GetBool("game", "no_pause_menu", noPauseMenu);
+        limiterFreed = ini.GetBool("game", "limiter_freed", limiterFreed);
         voiceEnabled = ini.GetBool("voice", "enabled", voiceEnabled);
         voiceVolume = std::clamp(ini.GetFloat("voice", "volume", voiceVolume), 0.0f, 4.0f);
         micGain = std::clamp(ini.GetFloat("voice", "mic_gain", micGain), 0.0f, 8.0f);
@@ -63,6 +64,9 @@ void Config::Load(const std::string& folder) {
         chatSize = ini.GetFloat("chat", "size", chatSize);
         chatKeyboard = ini.GetBool("chat", "keyboard", chatKeyboard);
         lobbyPublic = ini.GetBool("lobby", "public", lobbyPublic);
+        lobbyLanguage = ini.Get("lobby", "language", "");
+        openFolder = ini.GetBool("launcher", "open_folder", openFolder);
+        cleo = ini.GetBool("cleo", "enabled", cleo);
         lastHost = ini.Get("net", "last_host", lastHost);
         lastJoin = ini.Get("net", "last_join", lastJoin);
         lastPassword = ini.Get("net", "last_password", lastPassword);
@@ -75,7 +79,6 @@ void Config::Load(const std::string& folder) {
     if (maxPlayers < 2 || maxPlayers > 4) maxPlayers = 2;
     if (skin < 7 || skin > 288) skin = 0;  // the game's ordinary people only (features/skins)
     if (nick.empty()) nick = "Phone";
-    SetEnglish(english);
     if (!chatKnown) Save();  // the chat's keys in the file, for the player to find
 }
 
@@ -86,7 +89,7 @@ void Config::Save() const {
     ini.SetInt("net", "port", port);
     ini.Set("net", "nick", nick);
     ini.Set("net", "password", password);
-    ini.Set("game", "english", english ? "1" : "0");
+    ini.Set("player", "language", i18n::Code(i18n::Current()));
     std::string volumes, muted;
     for (const auto& [name, v] : voiceVolumes) volumes += Format("%s%s:%d", volumes.empty() ? "" : ",", name.c_str(), v);
     for (const std::string& name : voiceMuted) muted += (muted.empty() ? "" : ",") + name;
@@ -100,12 +103,15 @@ void Config::Save() const {
     ini.Set("server", "shared_life", sharedLife ? "1" : "0");
     ini.Set("server", "partner_teleport", partnerTeleport ? "1" : "0");
     ini.Set("server", "partner_cheats", partnerCheats ? "1" : "0");
+    if (limiterFreed) ini.Set("game", "limiter_freed", "1");
+    ini.Set("jpatch", "enabled", jpatch ? "1" : "0");
     ini.Set("skygfx", "enabled", skygfx ? "1" : "0");
     if (skygfxFilter >= 0) ini.SetInt("skygfx", "filter", skygfxFilter);
     ini.SetInt("chat", "lines", chatLines);
     ini.Set("chat", "size", Format("%.2f", chatSize));
     ini.Set("chat", "keyboard", chatKeyboard ? "1" : "0");
     ini.Set("lobby", "public", lobbyPublic ? "1" : "0");
+    if (!lobbyLanguage.empty()) ini.Set("lobby", "language", lobbyLanguage);
     ini.Set("net", "last_host", lastHost);
     ini.Set("net", "last_join", lastJoin);
     ini.Set("net", "last_password", lastPassword);

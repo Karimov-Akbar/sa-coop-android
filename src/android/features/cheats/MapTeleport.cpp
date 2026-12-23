@@ -53,6 +53,16 @@ void H_mapRender() {
     g_mapMs = NowMs();
 }
 
+// What holds the player now (CPad::DisablePlayerControls, 0x20 a mission's SET_PLAYER_CONTROL, 0x80 a cutscene...), but the 1
+// the pause menu writes itself as it opens (Menu_SwitchOnFromGame, REA 0x71B258), which in a game of one stays there under
+// the menu: the button was never live off the network (22.12.2026). What held it before the menu came is in its own copy
+// (Unexported::MENU_CONTROLS); over the network the world goes on under the menu, its camera taking the 1 off each frame.
+uint16_t ControlsOff() {
+    static auto* before = (const uint16_t*)game::Address(game::Unexported::MENU_CONTROLS);
+    void* pad = GetPad ? GetPad(0) : nullptr;
+    return (uint16_t)(((pad ? Field<uint16_t>(pad, kPadControlsOff) : 0) | (before ? *before : 0)) & ~1u);
+}
+
 // why our player cannot go there now; empty: it can
 std::string Why(void* me) {
     if (std::string no = Blocked(); !no.empty()) return no;  // the host's ban on cheat codes, a cutscene
@@ -61,10 +71,9 @@ std::string Why(void* me) {
     if (!me || Field<float>(me, kHealth) <= 0.0f || Field<void*>(me, kAttachedTo) || (players && Field<void*>(players, kRemoteVehicle)))
         return TR("Сейчас переместиться нельзя.", "You cannot teleport now.");
     if (game::PlayerArea(me) != 0) return TR("Из здания переместиться нельзя.", "You cannot teleport from inside a building.");
-    void* pad = GetPad ? GetPad(0) : nullptr;
-    if (pad && Field<int16_t>(pad, kPadControlsOff)) return TR("Сейчас миссия не даёт переместиться.", "The mission does not let you teleport now.");
+    if (ControlsOff()) return TR("Сейчас миссия не даёт переместиться.", "The mission does not let you teleport now.");
     void* v = (Field<uint8_t>(me, kInCar) & 1) ? Field<void*>(me, kPedVehicle) : nullptr;
-    if (v && Field<void*>(v, kDriver) != me) return TR("Пассажир переместиться не может.", "A passenger cannot teleport.");
+    if (v && Field<void*>(v, kDriver) != me) return TR("Пассажиром переместиться нельзя.", "You cannot teleport as a passenger.");
     if (v && Field<int32_t>(v, kSubclass) == 6) return TR("С поезда переместиться нельзя.", "You cannot teleport from a train.");
     // a mission froze it out of the world (ZERO4's RC part): the PC's 30-31.10, one moved over fell into the bay
     if (v && (Field<uint32_t>(v, kPhysFlags) & 0x2000)) return TR("Сейчас миссия не даёт переместиться.", "The mission does not let you teleport now.");
@@ -88,7 +97,7 @@ void Go() {
     float z = FindGround(x, y, 1000.0f, &ground, nullptr), water = 0.0f;
     bool wet = WaterLevel && WaterLevel(x, y, ground ? z : 0.0f, &water, nullptr, nullptr);
     if (!ground && !wet) {
-        g_note = TR("Под меткой нет земли. Поставьте её в другое место.", "There is no ground under the marker. Put it elsewhere.");
+        g_note = TR("Под меткой нет земли. Поставьте её в другое место.", "There is no ground under the marker. Put it somewhere else.");
         g_noteUntil = NowMs() + 4000;
         LOGI("Map teleport to %.0f, %.0f: no ground, no water", x, y);
         return;
@@ -120,8 +129,10 @@ void InstallMapTeleport() {
 }
 
 bool DrawMapButton() {
+    static std::string told;  // the refusal last written to the log: once a time the map is open
     if (!MapShown() || !radar::Of(radar::MapTarget())) {
         g_shownMs = 0;
+        told.clear();
         return false;
     }
     std::string no = Why(FindPlayerPed ? FindPlayerPed(-1) : nullptr), label = TR("Переместиться к метке", "Teleport to the marker");
@@ -135,6 +146,13 @@ bool DrawMapButton() {
     if (!under.empty()) ui::Text(x1, y1 + H * 0.012f, under, 0.03f, kRed, ui::RIGHT);
     g_x0 = x0, g_y0 = y0, g_x1 = x1, g_y1 = y1;
     g_canGo = no.empty();
+    if (no != told && !no.empty()) {
+        void* pad = GetPad ? GetPad(0) : nullptr;
+        static auto* before = (const uint16_t*)game::Address(game::Unexported::MENU_CONTROLS);
+        LOGI("Map teleport: not now (%s), controls 0x%x, before the menu 0x%x", no.c_str(),
+             pad ? Field<uint16_t>(pad, kPadControlsOff) : 0xFFFF, before ? *before : 0xFFFF);
+    }
+    told = no;
     g_shownMs = NowMs();
     return true;
 }

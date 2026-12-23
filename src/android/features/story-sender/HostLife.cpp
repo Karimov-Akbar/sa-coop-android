@@ -77,7 +77,7 @@ void SharedLifeUpdate() {
         if (!story) continue;
         Field<uint8_t>(story, kDoneDeathArrest) = 1;
         Cmd(0x045C).Run();  // FAIL_CURRENT_MISSION
-        chat::Add(Format(TR("Игрок %s погиб: миссия провалена.", "%s died: mission failed."), s.PeerName(id).c_str()),
+        chat::Add(Format(TR("Игрок %s погиб. Миссия провалена.", "%s died. Mission failed."), s.PeerName(id).c_str()),
                   0xFFC8C8C8);
         LOGI("Shared life: player %d died, %.8s fails", id, (const char*)story + 0x10);
     }
@@ -125,7 +125,8 @@ void H_kill(void* info) {
     if (id >= 0) {
         if (!g_down.on) {
             g_down = {true, (uint8_t)id, NowMs(), 0};
-            chat::Add(TR("Вы погибли. Сейчас вы встанете рядом с напарником.", "You died. You will get up next to your partner."),
+            chat::Add(TR("Вы погибли. Сейчас вы появитесь рядом с напарником.",
+                         "You died. You will appear next to your partner in a moment."),
                       0xFFC8C8C8);
             LOGI("Down in the mission (%.8s): getting up beside player %d", (const char*)story + 0x10, id);
         }

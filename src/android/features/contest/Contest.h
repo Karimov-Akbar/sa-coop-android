@@ -31,6 +31,7 @@ extern std::function<bool()> hostOnMission, sideJoined;
 extern std::function<void(uint8_t owner)> poolExpect;
 extern std::function<void()> poolForget;
 extern std::function<bool()> poolPlaying;
+extern std::function<bool()> poolLeaves;  // our own table is being left for the caller's (pool::Leaves)
 // our own table: the other player took our call (pool::Ask), our bet still to come (pool::Betting)
 extern std::function<bool(uint8_t partner)> poolAsk;
 extern std::function<bool()> poolBetting;

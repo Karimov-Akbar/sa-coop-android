@@ -17,14 +17,15 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Drawing in the units of the design (the Figma frames «A1 Android» ... «A5 Android», 915x412): the screen's height is
- * 412 units, its width what the phone gives. Immediate mode, as the PC launcher's Ui: a page draws its items every
+ * 412 units, its width what the phone gives, but no less than 16:9's 732: on a tablet the page is smaller, with black above
+ * and under it. Immediate mode, as the PC launcher's Ui: a page draws its items every
  * frame, and an item answers the tap that landed on it.
  */
 final class Ui {
     // colours of the design (SA:COOP/menu/*, bg/*)
     static final int NORMAL = 0xFF4A5A6B, SELECTED = 0xFFACCBF1, GRAY = 0xFFE1E1E1, DIM = 0x99FFFFFF, WHITE = 0xFFFFFFFF,
                      BAR = 0xFF707070, BLACK = 0xFF000000, ERROR = 0xFFC83232, GOLD = 0xFF906210;
-    static final float H = 412f;
+    static final float H = 412f, MIN_W = 732f;
     static final float ITEM = 23.1f, ROW = 18.48f, CARD = 16.5f, SMALL = 15f, LABEL = 13.8f, BODY = 16f, INPUT = 21f;
 
     final AssetManager assets;
@@ -34,13 +35,12 @@ final class Ui {
     private final Paint pic = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Map<String, Bitmap> pictures = new ConcurrentHashMap<>();  // read ahead on another thread too
     private final Set<String> noPicture = ConcurrentHashMap.newKeySet();
-    private static final Locale RU = new Locale("ru");
 
     Canvas c;
     float scale = 1f, W = 915f;
     // the camera's cutout on the sides (pixels, then units): items stay clear of it, full pictures go to the edge
     int insetL, insetR;
-    float left, right;
+    float left, right, above;  // above: the black over the page on a screen narrower than 16:9
     // input in units: the finger's place while down, and the tap a page has not taken yet
     boolean down;
     float downX, downY, curX, curY, tapX = -1, tapY = -1;
@@ -62,16 +62,17 @@ final class Ui {
 
     void begin(Canvas canvas, int pxW, int pxH) {
         c = canvas;
-        scale = pxH / H;
+        scale = Math.min(pxH / H, (pxW - insetL - insetR) / MIN_W);
         left = insetL / scale;
         right = insetR / scale;
+        above = (pxH / scale - H) / 2;
         W = pxW / scale - left - right;
         wantFrame = false;
         wake = Long.MAX_VALUE;
         canvas.drawColor(BLACK);
         canvas.save();
         canvas.scale(scale, scale);
-        canvas.translate(left, 0);
+        canvas.translate(left, above);
     }
 
     void end() {
@@ -102,12 +103,12 @@ final class Ui {
         down = true;
         dragged = false;
         downX = curX = px / scale - left;
-        downY = curY = py / scale;
+        downY = curY = py / scale - above;
     }
 
     void touchMove(float px, float py) {
         curX = px / scale - left;
-        curY = py / scale;
+        curY = py / scale - above;
         if (Math.abs(curX - downX) > 12 || Math.abs(curY - downY) > 12) dragged = true;
     }
 
@@ -133,7 +134,7 @@ final class Ui {
 
     // ---------------------------------------------------------------- text
     String upper(String s) {
-        return s.toUpperCase(RU);
+        return s.toUpperCase(Tr.locale());
     }
 
     private void font(Typeface f, float size) {
@@ -173,6 +174,13 @@ final class Ui {
     }
 
     /** text cut to a width with an ellipsis */
+    /** the size a text of the launcher's own stays in that width at, down to 0.6 of it: a word is longer in another language */
+    float shrunk(Typeface f, float size, String s, float maxW) {
+        float k = 1;
+        while (k > 0.6f && width(f, size * k, s) > maxW) k -= 0.01f;  // measured each time: letters do not shrink evenly
+        return size * k;
+    }
+
     String fit(Typeface f, float size, String s, float maxW) {
         if (width(f, size, s) <= maxW) return s;
         for (int n = s.length() - 1; n > 0; --n) {
@@ -240,7 +248,9 @@ final class Ui {
 
     /** a menu item at x,top: menu/normal, selected (or under the finger) menu/selected with the cross on its left */
     boolean item(String label, float x, float top, float size, boolean selected) {
-        float k = size / ITEM, pl = 60.1f * k, h = itemHeight(size);
+        float k = size / ITEM, pl = 60.1f * k, h = itemHeight(size), full = size;
+        size = shrunk(menu, size, label, W - x - pl - 12);
+        top += (full - size) * 1.15f / 2;
         float w = pl + width(menu, size, label);
         boolean on = selected || pressing(x, top, w, h);
         text(menu, size, 1.15f, label, x + pl, top + 9.2f * k, on ? SELECTED : NORMAL, 3f * k);
@@ -279,19 +289,30 @@ final class Ui {
         float h = rowHeight();
         boolean on = selected || pressing(x, top, w, h);
         int colour = on ? SELECTED : NORMAL;
-        text(menu, ROW, 1.15f, label, x + 48, top + 7.36f, colour, 2.4f);
-        String v = fit(face, ROW, value, w - 96 - width(menu, ROW, label) - 24);
-        float vw = width(face, ROW, v);
-        text(face, ROW, 1.15f, v, x + w - 48 - vw, top + 7.36f, valueColour != 0 ? valueColour : colour, face == menu ? 1.2f : 0);
+        // A long value is set smaller, down to 0.7, then the label with it: «Красный», «Телефона», «Русский» lost their ends
+        // beside long labels (19.12, 21.12). Cut is only what a player typed or a file is named, past 0.6 of the size
+        float room = w - 96 - 24, lw = width(menu, ROW, label), full = width(face, ROW, value);
+        float size = lw + full <= room ? ROW : Math.max(ROW * (room - lw) / full, ROW * 0.7f);
+        float k = 1;
+        while (k > 0.6f && width(menu, ROW * k, label) + width(face, size * k, value) > room) k -= 0.01f;  // not even: another font's «Ç»
+        size *= k;
+        text(menu, ROW * k, 1.15f, label, x + 48, top + 7.36f + (ROW - ROW * k) * 1.15f / 2, colour, 2.4f * k);
+        String v = fit(face, size, value, room - width(menu, ROW * k, label));
+        float vw = width(face, size, v);
+        text(face, size, 1.15f, v, x + w - 48 - vw, top + 7.36f + (ROW - size) * 1.15f / 2, valueColour != 0 ? valueColour : colour, face == menu ? 1.2f : 0);
         if (on) image("cross.png", x - 0.08f, top + 0.16f, 38.4f, 62.48f, 255);
         return hit(x, top, w, h);
     }
 
     /** a small link («Все обновления», «Обновить») from x, or ending at x; true when tapped */
     boolean link(String s, float x, float top, boolean right, boolean focused) {
-        float w = width(menu, SMALL, s), x0 = right ? x - w : x;
+        return link(s, x, top, right, focused, SMALL);
+    }
+
+    boolean link(String s, float x, float top, boolean right, boolean focused, float size) {
+        float w = width(menu, size, s), x0 = right ? x - w : x;
         boolean on = focused || pressing(x0 - 16, top - 10, w + 32, 37);
-        text(menu, SMALL, 1.15f, s, x0, top, on ? SELECTED : NORMAL, 3);
+        text(menu, size, 1.15f, s, x0, top + (SMALL - size) * 1.15f / 2, on ? SELECTED : NORMAL, 3);
         return hit(x0 - 16, top - 10, w + 32, 37);
     }
 
@@ -299,8 +320,11 @@ final class Ui {
     void note(String title, String s, float w) {
         float x = w + 25, room = Math.min(290, W - x - 12);
         if (s == null || room < 170) return;  // a 16:9 screen has no place for it
-        text(menu, LABEL, 1.3f, fit(menu, LABEL, title, room), x, 236, SELECTED, 0);
-        bodyWrapped(s, x, 236 + LABEL * 1.3f + 2, room, GRAY);
+        // beside an 18:9 screen's rows it is narrow: smaller letters, and higher when it would reach «Назад»
+        float body = room < 240 ? BODY * 0.82f : BODY, name = shrunk(menu, LABEL, title, room);
+        float top = Math.min(236, H - BACK_H - 8 - LABEL * 1.3f - 2 - bodyWrapped(s, x, 0, room, 0, body));
+        text(menu, name, 1.3f, title, x, top, SELECTED, 0);
+        bodyWrapped(s, x, top + LABEL * 1.3f + 2, room, GRAY, body);
     }
 
     /** «Status»: a label and a value over a loading bar; big as on «Установка», small as on the main page */
@@ -347,25 +371,44 @@ final class Ui {
 
     /** SA:COOP/Body: SA Text 16, line height 1.45 */
     float body(String s, float x, float top, int colour) {
-        return text(text, BODY, 1.45f, s, x, top, colour, 0);
+        float size = shrunk(text, BODY, s, W - x - 12);
+        return text(text, size, 1.45f, s, x, top + (BODY - size) * 1.45f / 2, colour, 0);
     }
 
     /** body text wrapped to a width; returns its height */
     float bodyWrapped(String s, float x, float top, float w, int colour) {
-        float y = top, lh = BODY * 1.45f;
-        StringBuilder line = new StringBuilder();
-        for (String word : s.split(" ")) {
-            String t = line.length() == 0 ? word : line + " " + word;
-            if (width(text, BODY, t) > w && line.length() > 0) {
-                body(line.toString(), x, y, colour);
+        return bodyWrapped(s, x, top, w, colour, BODY);
+    }
+
+    /** Chinese has no spaces: a line may end between its characters, but not before a comma or after an opening bracket (the
+     *  mod's i18n::MayBreak) */
+    private static boolean mayBreak(char before, char after) {
+        return (ideograph(before) || ideograph(after)) && before != ' ' && after != ' ' && "，。、；：？！）》」』】”’…·,.;:?!)%\"".indexOf(after) < 0
+               && "（《「『【“‘(\"".indexOf(before) < 0;
+    }
+
+    private static boolean ideograph(char c) {
+        return c >= 0x2E80 && c <= 0x9FFF || c >= 0xF900 && c <= 0xFAFF || c >= 0xFF00 && c <= 0xFFEF;
+    }
+
+    /** ... in letters of that size; colour 0: only measured */
+    float bodyWrapped(String s, float x, float top, float w, int colour, float size) {
+        float y = top, lh = size * 1.45f;
+        String line = "";
+        for (int at = 0, end; at < s.length(); at = end) {
+            end = at + 1;  // the next piece: a word with the space after it, or up to where Chinese may be broken
+            while (end < s.length() && s.charAt(end - 1) != ' ' && !mayBreak(s.charAt(end - 1), s.charAt(end))) ++end;
+            String t = line + s.substring(at, end);
+            if (width(text, size, t.trim()) > w && !line.isEmpty()) {
+                if (colour != 0) text(text, size, 1.45f, line.trim(), x, y, colour, 0);
                 y += lh;
-                line = new StringBuilder(word);
+                line = s.substring(at, end);
             } else {
-                line = new StringBuilder(t);
+                line = t;
             }
         }
-        if (line.length() > 0) {
-            body(line.toString(), x, y, colour);
+        if (!line.trim().isEmpty()) {
+            if (colour != 0) text(text, size, 1.45f, line.trim(), x, y, colour, 0);
             y += lh;
         }
         return y - top;

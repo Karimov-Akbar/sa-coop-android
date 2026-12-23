@@ -145,7 +145,7 @@ std::string PhoneLanguage() {
             env->ReleaseStringUTFChars(language, s);
         }
     env->PopLocalFrame(nullptr);
-    return out;
+    return out == "in" ? "id" : out;  // Indonesian by its old code, as Java has it before Android 14
 }
 
 }  // namespace coop::intents

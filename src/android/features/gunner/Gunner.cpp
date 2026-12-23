@@ -206,14 +206,14 @@ void GunnerOn(void* me, int car, bool ownCar) {
     g.onGunCar = ownCar;
     Send(true, v, o, side, g.range, g.weapon);
     // "Catalyst" (no gun): the box to throw, as the PC says it (10.12: "second gunner" told the partner nothing of it)
-    chat::Add(ownCar        ? TR("Вы стрелок на машине напарников. Кнопка «Слезть» снимет вас.",
-                                 "You are a gunner on the partners' car. The button \"Get off\" takes you off.")
-              : !g.weapon   ? TR("Вы на поезде рядом с хостом. Зажмите кнопку броска и отпустите, чтобы бросить ящик Райдеру. "
-                                 "Кнопка «Слезть» снимет вас.",
-                                 "You are on the train next to the host. Hold the throw button and let go to throw a box to "
-                                 "Ryder. The button \"Get off\" takes you off.")
-                            : TR("Вы второй стрелок рядом с хостом. Кнопка «Слезть» снимет вас.",
-                                 "You are the second gunner next to the host. The button \"Get off\" takes you off."),
+    chat::Add(ownCar        ? TR("Вы стрелок на машине напарников. Нажмите кнопку с человечком, чтобы сесть внутрь.",
+                                 "You are the gunner on your partners' car. Press the button with the little man to get inside.")
+              : !g.weapon   ? TR("Вы на поезде рядом с хостом. Зажмите и отпустите кнопку броска, чтобы бросить ящик Райдеру. Нажмите "
+                                 "кнопку с человечком, чтобы сойти.",
+                                 "You are on the train next to the host. Hold and release the throw button to throw a box to Ryder. Press "
+                                 "the button with the little man to leave.")
+                            : TR("Вы второй стрелок рядом с хостом. Нажмите кнопку с человечком, чтобы сойти.",
+                                 "You are the second gunner next to the host. Press the button with the little man to leave."),
               kSystem);
     LOGI("Second gunner: on the %s at %.2f,%.2f,%.2f side %d, weapon %d", ownCar ? "partners' car" : "host's vehicle", o.x, o.y, o.z,
          side, g.weapon);
@@ -326,8 +326,8 @@ void GunCarDriver(void* me) {
     CVector v = Field<CVector>(sweet, 0x68);
     Cmd(0x04BA).I(gc.handle).F(std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z) * 60.0f).Run();
     if (!std::exchange(gc.told, true))
-        chat::Add(TR("Вы за рулём машины напарников. Держитесь за машиной Свита: другие напарники стреляют с вашей.",
-                     "You drive the partners' car. Keep behind Sweet's car: the other partners shoot from yours."),
+        chat::Add(TR("Вы за рулём машины напарников. Держитесь за машиной Свита, чтобы другие напарники могли стрелять.",
+                     "You are driving your partners' car. Stay behind Sweet's car so the other partners can shoot."),
                   kSystem);
     LOGI("Partners' car: %s behind Sweet's at %.1f,%.1f,%.1f", made ? "made" : "brought back", at.x, at.y, at.z);
 }

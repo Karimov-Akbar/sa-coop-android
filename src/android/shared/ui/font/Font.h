@@ -1,6 +1,6 @@
 #pragma once
 // The mod's own text: the game's font shows Russian letters only when the game is in Russian, and the PC's mod draws its
-// text in a font of its own for the same reason. The glyphs (Latin, Cyrillic, «» — … №) are drawn once by Android's
+// text in a font of its own for the same reason. The glyphs (Latin, Cyrillic, «» — … №) are drawn at the start by Android's
 // bold system font (Paint, Canvas, through JNI) into a texture of the game's (RwRaster, RwTexture), and each letter is a
 // quad of CSprite2d::Draw. Game thread, inside the frame's 2D drawing.
 #include <cstdint>

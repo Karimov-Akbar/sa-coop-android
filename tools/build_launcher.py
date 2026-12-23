@@ -18,6 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import i18n_check
 from apk_level import APK_LEVEL
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,6 +47,21 @@ def build_info(test):
             "    private BuildInfo() {}\n}\n")
 
 
+def texts():
+    """Texts.java: what the launcher says in each other language, {English, translation, ...} of the mod's tables"""
+    keys = sorted(i18n_check.used(i18n_check.LAUNCHER))
+    out = ["package com.sacoop.launcher;\n\n/** made by tools/build_launcher.py from the mod's tables (tools/i18n_check.py) */\nfinal class Texts {\n"
+           "    static String[] of(String lang) {\n        switch (lang) {\n"]
+    tables = i18n_check.languages()
+    out += [f'            case "{lang}": return {lang.capitalize()}.T;\n' for lang in tables]
+    out.append("            default: return new String[0];\n        }\n    }\n")
+    for lang, rows in tables.items():  # a class each: only the chosen one is loaded
+        out.append(f"\n    private static final class {lang.capitalize()} {{\n        static final String[] T = {{\n")
+        out += [f'            "{k}", "{rows[k]}",\n' for k in keys if k in rows]
+        out.append("        };\n    }\n")
+    return "".join(out) + "\n    private Texts() {}\n}\n"
+
+
 def main():
     javac = JDK / "bin" / ("javac.exe" if os.name == "nt" else "javac")
     if not javac.exists():
@@ -57,7 +73,8 @@ def main():
     gen = OUT / "gen" / "com" / "sacoop" / "launcher"
     gen.mkdir(parents=True)
     (gen / "BuildInfo.java").write_text(build_info("--test" in sys.argv[1:]), encoding="utf-8")
-    sources = sorted(str(p) for p in (SRC / "java").rglob("*.java")) + [str(gen / "BuildInfo.java")]
+    (gen / "Texts.java").write_text(texts(), encoding="utf-8")
+    sources = sorted(str(p) for p in (SRC / "java").rglob("*.java")) + [str(p) for p in sorted(gen.glob("*.java"))]
     classes = OUT / "classes"
     env = dict(os.environ, JAVA_HOME=str(JDK))
     r = subprocess.run([str(javac), "--release", "11", "-encoding", "UTF-8", "-Xlint:-options", "-g:none",

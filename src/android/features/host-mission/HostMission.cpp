@@ -133,7 +133,7 @@ void HandleWeapon(uint8_t from, Reader& r) {
         if (std::hypot(p.x - at.x, p.y - at.y) > 150.0f && !NearHost(150.0f)) return;  // only by the host (a prison, a search)
         Cmd(0x048F).I(GetPedRef(me)).Run();  // REMOVE_ALL_CHAR_WEAPONS
         g_toGive.clear(), g_missionWeapons.clear(), g_replaced.clear();
-        chat::Add(TR("Вместе с CJ хоста вы тоже остались без оружия.", "Like the host's CJ, you lost all your weapons."), kSystem);
+        chat::Add(TR("Вы тоже остались без оружия, как и CJ хоста.", "You have lost all your weapons, just like the host's CJ."), kSystem);
         return;
     }
     if (weapon <= 0 || weapon > 46) return;
@@ -301,15 +301,24 @@ void HandleMissionLook(uint8_t from, Reader& r) {
 void HandleStart(uint8_t from, Reader& r) {
     std::string name = r.Str(16);
     if (!r.Ok() || from != net::Net().HostId() || net::Net().IsHost()) return;
-    if (!g_hostMission) chat::Add(Format(TR("%s начал миссию.", "%s started a mission."), net::Net().PeerName(from).c_str()), kSystem);
+    if (!g_hostMission) chat::Add(Format(TR("Игрок %s начал миссию.",
+                                            "%s has started a mission."), net::Net().PeerName(from).c_str()), kSystem);
     g_hostMission = true;
     g_name = name;
     if (onStart) onStart();
     LOGI("Host mission started (%s)", name.c_str());
 }
 
-void HandleEnd(uint8_t from, Reader&) {
+void HandleEnd(uint8_t from, Reader& r) {
     if (from != net::Net().HostId() || net::Net().IsHost()) return;
+    // passed: the last mission here too, over our own for the session: a save of the host's world is named by it (our own
+    // save keeps the name of its story)
+    std::string passed = r.Remaining() ? r.Str(8) : "";
+    static auto* last = (char*)game::Addr("_ZN6CStats21LastMissionPassedNameE");  // 8 bytes
+    if (last && r.Ok() && !passed.empty() && std::all_of(passed.begin(), passed.end(), [](unsigned char c) { return isalnum(c) || c == '_'; })) {
+        game::overlay::Keep(last, 8);
+        memset(last, 0, 8), strncpy(last, passed.c_str(), 7);
+    }
     if (g_hostMission) chat::Add(TR("Миссия закончилась.", "The mission is over."), kSystem);
     g_hostMission = false;
     g_hostRules = false;
@@ -500,7 +509,8 @@ bool SeatWithFirst(int model, int rank, void* me) {
     }
     if (ahead >= open.size()) return false;
     game::Cmd(0x0430).I(GetPedRef(me)).I(GetVehicleRef(v)).I(open[ahead]).Run();  // WARP_CHAR_INTO_CAR_AS_PASSENGER
-    chat::Add(Format(TR("У хоста нет места. Вы едете с игроком %s.", "No seat with the host. You ride with %s."), s.PeerName(first).c_str()),
+    chat::Add(Format(TR("Рядом с хостом нет места. Вы едете с игроком %s.",
+                        "There is no room with the host. You are riding with %s."), s.PeerName(first).c_str()),
               kSystem);
     LOGI("The host is in a vehicle with no seat for us (model %d): we ride in the first partner's (seat %d)", model, open[ahead]);
     return true;
@@ -524,7 +534,7 @@ void FollowHost() {
         if (!game::ModelReady(370)) return;  // the jetpack's model, in a frame or two
         g_jetpackGiven = true;
         game::Cmd(0x07A7).I(GetPedRef(me)).Run();  // TASK_JETPACK
-        chat::Add(TR("У вас тоже реактивный ранец. Летите за хостом.", "You have a jetpack too. Fly after the host."), kSystem);
+        chat::Add(TR("Вам тоже выдан реактивный ранец. Летите за хостом.", "You have a jetpack too. Follow the host."), kSystem);
         LOGI("The host flies with a jetpack (%s): one for us too", Name().c_str());
         return;
     }
@@ -557,11 +567,11 @@ void FollowHost() {
     g_ownFor = hvRef;
     game::Cmd(0x036A).I(GetPedRef(me)).I(car).Run();  // WARP_CHAR_INTO_CAR
     game::Cmd(0x01C3).I(car).Run();                   // MARK_CAR_AS_NO_LONGER_NEEDED: an ordinary vehicle from now on
-    chat::Add(type == 4    ? TR("У хоста нет места. Вот ваш самолёт.", "No seat with the host. Here is your plane.")
-              : type == 3  ? TR("У хоста нет места. Вот ваш вертолёт.", "No seat with the host. Here is your helicopter.")
-              : type == 10 ? TR("У хоста нет места. Вот ваш велосипед.", "No seat with the host. Here is your bicycle.")
-              : type == 9  ? TR("У хоста нет места. Вот ваш мотоцикл.", "No seat with the host. Here is your motorbike.")
-                           : TR("У хоста нет места. Вот ваша машина.", "No seat with the host. Here is your vehicle."),
+    chat::Add(type == 4    ? TR("Рядом с хостом нет места. Вот ваш самолёт.", "There is no room with the host. Here is your plane.")
+              : type == 3  ? TR("Рядом с хостом нет места. Вот ваш вертолёт.", "There is no room with the host. Here is your helicopter.")
+              : type == 10 ? TR("Рядом с хостом нет места. Вот ваш велосипед.", "There is no room with the host. Here is your bicycle.")
+              : type == 9  ? TR("Рядом с хостом нет места. Вот ваш мотоцикл.", "There is no room with the host. Here is your motorbike.")
+                           : TR("Рядом с хостом нет места. Вот ваша машина.", "There is no room with the host. Here is your vehicle."),
               kSystem);
     LOGI("The host is in a vehicle with no seat for us (model %d): one for us too, we sit in it", model);
 }

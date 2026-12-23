@@ -2,6 +2,7 @@
 // Drawing with the game's own 2D: CFont text and CSprite2d rectangles, in screen pixels (touches come in the same).
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace coop::ui {
 
@@ -18,6 +19,11 @@ enum Font { FONT_TEXT = 1, FONT_MENU = 2, FONT_PRICEDOWN = 3 };
 // size: the letters' height as a part of the screen's height (0.03 is 3%)
 void Text(float x, float y, const std::string& utf8, float size, uint32_t argb, Align align = LEFT, Font font = FONT_TEXT);
 float TextWidth(const std::string& utf8, float size, Font font = FONT_TEXT);
+// in lines no wider than `width`, broken between words, in Chinese between characters (19.12: a join's failure ran off both
+// sides of the screen)
+std::vector<std::string> Lines(const std::string& utf8, float width, float size);
+// that size, or the smaller one the text stays in that width at: a long one ran over what is beside it
+float Within(const std::string& utf8, float size, float room);
 float LineHeight(float size);  // of a text line of that size in pixels (to centre a line in a box)
 void Rect(float x0, float y0, float x1, float y1, uint32_t argb);
 // an RwTexture laid out as a texture read from a file (its first row on top), filtered smooth, its colours times argb

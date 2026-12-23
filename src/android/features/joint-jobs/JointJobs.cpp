@@ -809,7 +809,7 @@ void Stashed(uint8_t from) {
     int32_t& things = Local(s, kVanThings);
     things += 1;
     Cmd(0x097A).F(-1000.0f).F(-1000.0f).F(-1000.0f).I(1058).Run();  // REPORT_MISSION_AUDIO_EVENT_AT_POSITION: as BURGJB's
-    chat::Add(Format(TR("%s кладёт вещь в фургон. Вещей в фургоне: %d.", "%s puts a thing into the van. Things in it: %d."),
+    chat::Add(Format(TR("%s кладёт вещь в фургон. Всего вещей: %d.", "%s puts an item in the van. Items in total: %d."),
                      net::Net().PeerName(from).c_str(), things),
               kSystem);
     LOGI("Joint burglary: the other player's thing into our van (%d)", things);

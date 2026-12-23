@@ -462,7 +462,28 @@ void Install() {
     net::Net().SetHandler(proto::G_PICKUP_CREATE, HandleCreate);
 }
 
+// A pickup's object that is none of the object pool's (CPickup::GiveUsAPickUpObject makes it there) is let go before the
+// game takes it for one: CPickups::Update fell on 0x100000000 there (19.12, pickup 351, a game alone, once; what wrote
+// it is not known, the line names the pickup).
+static void DropBadObjects() {
+    static auto** pool = (uint8_t**)game::Addr("_ZN6CPools14ms_pObjectPoolE");
+    if (!g_pickups || !pool || !*pool) return;
+    constexpr uintptr_t kObject = 0x220;  // CObject
+    uintptr_t from = Field<uintptr_t>(*pool, 0), to = from + (uintptr_t)Field<int32_t>(*pool, 0x10) * kObject;
+    for (int i = 0; i < kNumPickups; ++i) {
+        uint8_t* p = Pickup(i);
+        uintptr_t o = Field<uintptr_t>(p, 4);
+        if (!o || (o >= from && o < to)) continue;
+        Field<uintptr_t>(p, 4) = 0;
+        static int told = 0;
+        if (told++ < 20)
+            LOGW("Pickup %d (type %d, model %d, ammo %d) had 0x%llX for its object: let go", i, p[kType], Field<int16_t>(p, kModel),
+                 Field<int32_t>(p, kAmmo), (unsigned long long)o);
+    }
+}
+
 void Update() {
+    DropBadObjects();
     if (!FindPlayerPed || !net::Net().Online()) return;
     if (!g_partnerTags.empty() && !(hostStoryRuns && hostStoryRuns())) g_partnerTags.clear();  // a retry wipes them all again
     void* me = FindPlayerPed(0);

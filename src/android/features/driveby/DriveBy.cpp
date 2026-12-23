@@ -33,6 +33,7 @@ using game::Field;
 // 0x980, place 0x9A0 (CopyCameraMatrixToRWCam, as features/gunner's)
 constexpr int kPedFlags = 0x585, kPedVehicle = 0x708, kWeaponSlot = 0x8DC, kWeapons = 0x730, kWeaponSize = 0x20, kDriver = 0x5A0;
 constexpr int kCamForward = 0x980, kCamPlace = 0x9A0, kMatrix = 0x18;
+constexpr int kPlayerData = 0x540, kDataFlags = 0x48, kFreeAiming = 8;  // CPed::m_pPlayerData, its m_bFreeAiming
 
 void* (*FindPlayerPed)(int) = nullptr;
 int (*GetPedRef)(void*) = nullptr;
@@ -746,6 +747,13 @@ void Update() {
     if (g_mode == LOCK && !Locked(me, lockedAt)) LOGI("Drive-by: the target is down or gone"), SetMode(OFF);
     bool want = (g_manual || g_mode != OFF) && !regun;
     if (regun) g_taskMs = 0;
+    // The lean-out's task puts the player's free-aim bit up as it aims and again as it ends (CTaskSimpleGangDriveBy's
+    // PlayerTarget 0x61F6B8, MakeAbortable 0x61EB20), and nothing takes it down in a car. CPlayerInfo::Process lets no
+    // driver out while CCamera::IsTargetingActive (a passenger it does): after the first shots the car could not be left
+    // (19.12, a video; tried as a passenger before).
+    void* mine = !want && me && (Field<uint8_t>(me, kPedFlags) & 1) ? Field<void*>(me, kPedVehicle) : nullptr;
+    if (mine && Field<void*>(mine, kDriver) == me)  // with the rounds gone or another gun taken too (driverCar is none then)
+        if (auto* data = Field<uint8_t*>(me, kPlayerData)) Field<uint16_t>(data, kDataFlags) &= (uint16_t)~kFreeAiming;
     // For half a second after a lean-out the rest still runs: a script's task starts a frame or more after it is given,
     // and one given on a tap shorter than that started after the release with nothing left here to end it.
     if (!want && !g_active && NowMs() - g_activeMs > 500) {
@@ -826,7 +834,25 @@ void Update() {
         g_camLogMs = NowMs();
         LOGD("Drive-by: the camera's mode %d", Field<int16_t>(g_camera, 0x178 + g_camera[0x5F] * 0x228 + 0x0E));
     }
-    if (want != g_active) LOGI(want ? "Drive-by: ours from the window" : "Drive-by: ours over"), g_activeMs = NowMs();
+    // "it sometimes does not shoot" (0.3.6, two players, 22.12): what each lean-out fired, and a held fire that threw no round
+    static int startAmmo = 0, fireAmmo = 0;
+    static uint64_t fireSince = 0, firedMs = 0;
+    static bool toldDry = false;
+    if (g_firing && me) {
+        if (!fireSince) fireSince = NowMs(), fireAmmo = Ammo(me), toldDry = false;
+        if (!toldDry && NowMs() - fireSince > 1500 && Ammo(me) == fireAmmo) {
+            toldDry = true;
+            LOGI("Drive-by: fires 1.5 s with no round out: gun %d, rounds %d, mode %d, manual %d, target %d", Weapon(me), Ammo(me),
+                 (int)g_mode, g_manual ? 1 : 0, g_hasTarget ? 1 : 0);
+        }
+    } else if (fireSince) {
+        firedMs += NowMs() - fireSince, fireSince = 0;
+    }
+    if (want != g_active) {
+        if (want) LOGI("Drive-by: ours from the window"), startAmmo = me ? Ammo(me) : 0, firedMs = 0;
+        else LOGI("Drive-by: ours over, %d rounds out, fired %llu ms", startAmmo - (me ? Ammo(me) : startAmmo), (unsigned long long)firedMs);
+        g_activeMs = NowMs();
+    }
     g_active = want;
     if (!want) copyped::OwnDriveBy(nullptr), g_taskMs = 0;
 }

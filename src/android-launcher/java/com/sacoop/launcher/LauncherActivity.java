@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -53,6 +54,7 @@ public final class LauncherActivity extends Activity {
     private Runnable onDone;
     private boolean installShown;
 
+    boolean inFront;
     private static boolean watched;
     private int oldGame;  // the process of a game the player had quit, ended here
 
@@ -62,7 +64,7 @@ public final class LauncherActivity extends Activity {
         String[] link = joinLink(getIntent());
         if (link == null && isJoinUri(getIntent())) {  // an old link (code and password in it) or a broken one
             App.settings(this);  // the language: before the launcher itself, which a running game leaves closed
-            Toast.makeText(this, Tr.t("Эта ссылка не подходит. Попросите у хоста новую.", "This link does not work. Ask the host for a new one."),
+            Toast.makeText(this, Tr.t("Эта ссылка не работает. Попросите у хоста новую.", "This link does not work. Ask the host for a new one."),
                            Toast.LENGTH_LONG).show();
         }
         if (!gameQuit() && gameIsOpen()) {  // the game goes on
@@ -373,8 +375,21 @@ public final class LauncherActivity extends Activity {
         if (app != null) app.close();  // this process stays for a while: the pictures go now, the game needs the memory
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        inFront = true;
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        inFront = false;
+    }
+
     private void goBack() {
-        if (editing()) stopEdit();
+        if (app != null && app.open.starting) app.open.cancel();
+        else if (editing()) stopEdit();
         else if (!screen.back()) finish();
     }
 
@@ -387,7 +402,7 @@ public final class LauncherActivity extends Activity {
     private boolean kept;
 
     // ---------------------------------------------------------------- a folder of the phone
-    private static final int FOLDER = 2;  // the answer to pickFolder
+    private static final int FOLDER = 2, FILES = 3;  // the answers to pickFolder, askFiles
 
     /** the system's picker, for a graphics mod's folder; false on a phone without one */
     boolean pickFolder() {
@@ -399,9 +414,28 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    /** the phone's settings, where the player gives «Доступ ко всем файлам» (OpenFolder); false on a phone without them */
+    boolean askFiles() {
+        if (Build.VERSION.SDK_INT < 30) return false;
+        for (Intent i : new Intent[] {new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())),
+                                      new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)}) {
+            try {
+                startActivityForResult(i, FILES);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+            }
+        }
+        return false;
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == FILES && app != null) {  // the result says nothing, the access itself does
+            if (!(screen.top() instanceof SettingsPage)) screen.open(new SettingsPage());
+            app.open.asked();
+            return;
+        }
         Uri tree = request == FOLDER && result == RESULT_OK && data != null ? data.getData() : null;
         if (tree == null || app == null) return;
         // the phone may have closed this activity behind the picker: a new one is on its main page

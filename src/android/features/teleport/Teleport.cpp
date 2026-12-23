@@ -62,29 +62,29 @@ bool Allowed(uint8_t who, bool bring) {
     int8_t area;
     int mode;
     if (!me || !players::StateOf(who, x, y, z, area, mode)) {
-        chat::Add(TR("Напарник ещё не в игре.", "Your partner is not in the game yet."), kRed);
+        chat::Add(TR("Напарник ещё не вошёл в игру.", "Your partner is not in the game yet."), kRed);
         return false;
     }
     if (!bring && area != 0) {
         if (who != net::Net().HostId() || !(hostOnMission && hostOnMission())) {
             chat::Add(TR("Нельзя переместиться к напарнику, пока он в здании.",
-                         "You cannot go over to your partner while they are inside a building."), kRed);
+                         "You cannot teleport to your partner while they are inside a building."), kRed);
             return false;
         }
         if (InCar(me)) {
-            chat::Add(TR("Выйдите из машины, чтобы переместиться к напарнику в здание.",
-                         "Get out of the vehicle to go over to your partner inside a building."), kRed);
+            chat::Add(TR("Чтобы переместиться к напарнику в здание, сначала выйдите из машины.",
+                         "Get out of the vehicle first to teleport to your partner inside a building."), kRed);
             return false;
         }
     }
     if (bring && game::PlayerArea(me) != 0) {  // CEntity::m_nAreaCode, or the interior a script shows
-        chat::Add(TR("Нельзя позвать напарника к себе, пока вы в здании.",
-                     "You cannot bring your partner over while you are inside a building."), kRed);
+        chat::Add(TR("Нельзя переместить напарника к себе, пока вы в здании.",
+                     "You cannot teleport your partner to you while you are inside a building."), kRed);
         return false;
     }
     if (bring && OwnCarFrozen()) {
-        chat::Add(TR("Сейчас позвать напарника к себе нельзя: миссия держит вас на месте.",
-                     "You cannot bring your partner over now: the mission holds you in place."), kRed);
+        chat::Add(TR("Сейчас нельзя переместить напарника к себе: миссия держит вас на месте.",
+                     "You cannot teleport your partner to you now: the mission is holding you in place."), kRed);
         return false;
     }
     return true;
@@ -117,8 +117,8 @@ void HandleAsk(uint8_t from, Reader& r) {
         LOGI("Teleport request from %s (%s)", name.c_str(), bring ? "/tphere" : "/tp");
         if (!ui::DialogsAvailable()) return Send(OP_NO, from);  // AML 1.4.0: no way to ask our player
         uint64_t asked = NowMs();
-        ui::AskYesNo(bring ? Format(TR("%s зовёт вас к себе", "%s asks you over"), name.c_str())
-                           : Format(TR("%s просит переместиться к вам", "%s asks to come over"), name.c_str()),
+        ui::AskYesNo(bring ? Format(TR("%s зовёт вас к себе", "%s asks you to teleport to them"), name.c_str())
+                           : Format(TR("%s хочет переместиться к вам", "%s wants to teleport to you"), name.c_str()),
                      "", TR("Да", "Yes"), TR("Нет", "No"), [from, bring, asked](bool yes) {
                          if (NowMs() - asked > kAnswerMs) return;  // the asker gave up by now
                          if (yes && bring) g_bringFrom = from, g_bringUntil = NowMs() + kAnswerMs;
@@ -130,13 +130,13 @@ void HandleAsk(uint8_t from, Reader& r) {
     if (asked == g_asked.end() || (op != OP_YES && op != OP_NO)) return;
     Request q = *asked;
     g_asked.erase(asked);
-    if (op == OP_NO) return chat::Add(Format(TR("%s отказывает в перемещении.", "%s says no."), name.c_str()), kGrey);
+    if (op == OP_NO) return chat::Add(Format(TR("%s не разрешает переместиться.", "%s declines the teleport."), name.c_str()), kGrey);
     LOGI("Teleport request to %s: yes", name.c_str());
     if (!Allowed(from, q.bring)) return;  // the rules again: things changed while it answered
     if (q.bring) {
-        if (players::Bring(from)) chat::Add(Format(TR("Игрок %s перемещён к вам.", "%s was brought over to you."), name.c_str()), kGrey);
+        if (players::Bring(from)) chat::Add(Format(TR("Игрок %s перемещён к вам.", "%s was teleported to you."), name.c_str()), kGrey);
     } else if (players::GoTo(from)) {
-        chat::Add(Format(TR("Вы переместились к %s.", "You went over to %s."), name.c_str()), kGrey);
+        chat::Add(Format(TR("Вы переместились к игроку %s.", "You teleported to %s."), name.c_str()), kGrey);
     }
 }
 
@@ -150,7 +150,7 @@ void HandleTeleport(uint8_t from, Reader& r) {
     if (g_bringFrom != from || NowMs() > g_bringUntil) return;
     g_bringFrom = 0xFF;
     players::BroughtBy(from, x, y, z, area);
-    chat::Add(Format(TR("Игрок %s переместил вас к себе.", "%s brought you over."), session.PeerName(from).c_str()), kGrey);
+    chat::Add(Format(TR("Игрок %s переместил вас к себе.", "%s teleported you over."), session.PeerName(from).c_str()), kGrey);
 }
 
 }  // namespace
@@ -163,15 +163,17 @@ void Install() {
 void Ask(uint8_t who, bool bring) {
     auto& session = net::Net();
     if (!session.TeleportAllowed())
-        return chat::Add(TR("Хост запретил напарникам перемещаться.", "The host turned moving over off for partners."), kRed);
+        return chat::Add(TR("Хост запретил напарникам команды /tp и /tphere.",
+                            "The host has turned off /tp and /tphere for partners."), kRed);
     if (!Allowed(who, bring)) return;
     std::string name = session.PeerName(who);
     if (AskedOf(who) != g_asked.end())
-        return chat::Add(Format(TR("Запрос игроку %s уже отправлен. Ждём ответа.", "The request to %s is sent. Waiting for the answer."),
+        return chat::Add(Format(TR("Запрос игроку %s уже отправлен. Ждём ответа.",
+                                   "The request to %s has already been sent. Waiting for an answer."),
                                 name.c_str()), kGrey);
     Send(bring ? OP_BRING : OP_GO, who);
     g_asked.push_back({who, bring, NowMs() + kAnswerMs});
-    chat::Add(Format(TR("Запрос отправлен игроку %s.", "Request sent to %s."), name.c_str()), kGrey);
+    chat::Add(Format(TR("Запрос отправлен игроку %s.", "The request to %s has been sent."), name.c_str()), kGrey);
     LOGI("Teleport request to %s (%s)", name.c_str(), bring ? "/tphere" : "/tp");
 }
 
@@ -199,8 +201,9 @@ bool Command(const std::string& line) {
         std::string list;
         for (auto& [id, peer] : s.Peers())
             if (id != s.MyId()) list += Format("%s/%s %d (%s)", list.empty() ? "" : ", ", cmd.c_str(), id, peer.name.c_str());
-        chat::Add(others ? Format(TR("Кого? Напишите номер игрока: %s.", "Whom? Type the player's number: %s."), list.c_str())
-                         : TR("В игре больше никого нет.", "Nobody else is in the game."),
+        chat::Add(others ? Format(TR("Напишите команду с номером игрока: %s.",
+                                     "Type the command with a player's number: %s."), list.c_str())
+                         : TR("В игре больше никого нет.", "There is nobody else in the game."),
                   kGrey);
         return true;
     }
@@ -214,7 +217,7 @@ void Update() {
             ++it;
             continue;
         }
-        chat::Add(Format(TR("Нет ответа на запрос от игрока %s.", "No answer to the request from %s."),
+        chat::Add(Format(TR("Игрок %s не ответил на запрос.", "%s did not answer the request."),
                          net::Net().PeerName(it->who).c_str()), kGrey);
         it = g_asked.erase(it);
     }

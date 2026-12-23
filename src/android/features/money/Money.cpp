@@ -57,7 +57,7 @@ void Take(const Incoming& in) {
     int32_t room = kMaxMoney - std::max(0, Mine());
     Cmd(0x0109).I(0).I(std::min(in.amount, std::max(room, 0))).Run();  // ADD_SCORE
     if (!in.back.empty()) {
-        chat::Add(Format(TR("Деньги не дошли до игрока %s: $%d вернулись к вам.", "The money did not reach %s: $%d came back to you."),
+        chat::Add(Format(TR("Игрок %s не получил деньги. Вам вернулись $%d.", "%s did not get the money. $%d came back to you."),
                          in.back.c_str(), in.amount),
                   0xFFC8C8C8);
         LOGI("Gift of $%d to player %d never came: given back", in.amount, in.from);
@@ -138,15 +138,15 @@ bool Give(uint8_t to, int32_t amount, std::string& error) {
     auto theirs = g_money.find(to);
     int32_t mine = FindPlayerPed && FindPlayerPed(-1) ? Mine() : 0;
     if (!session.Online() || !session.Peers().count(to)) {
-        error = TR("Этого игрока уже нет в игре.", "That player has left.");
+        error = TR("Этот игрок уже вышел из игры.", "This player has already left.");
     } else if (!FindPlayerPed || !FindPlayerPed(-1)) {
-        error = TR("Передать деньги можно, когда вы в игре.", "You can give money once you are in the game.");
+        error = TR("Деньги можно передавать только во время игры.", "You can only give money while you are in the game.");
     } else if (amount <= 0) {
         error = TR("Введите сумму.", "Enter an amount.");
     } else if (amount > mine) {
-        error = Format(TR("У вас только $%d.", "You have only $%d."), std::max(mine, 0));
+        error = Format(TR("У вас всего $%d.", "You only have $%d."), std::max(mine, 0));
     } else if (theirs != g_money.end() && (int64_t)theirs->second + amount > kMaxMoney) {
-        error = Format(TR("У игрока %s не поместится столько: больше $%d не бывает.", "%s cannot hold that much: $%d is the most."),
+        error = Format(TR("Игрок %s не сможет взять столько: больше $%d иметь нельзя.", "%s cannot hold that much: the limit is $%d."),
                        session.PeerName(to).c_str(), kMaxMoney);
     } else {
         Cmd(0x0109).I(0).I(-amount).Run();  // ADD_SCORE

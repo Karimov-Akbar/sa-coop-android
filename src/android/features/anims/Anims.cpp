@@ -323,15 +323,25 @@ void KeepActivityAlone() {
 
 void ApplyRemote() {
     for (auto& [id, w] : g_remote) {
-        if (w.seq == w.appliedSeq) continue;
+        bool held = w.on && w.applied && w.speed < 0.01f;  // it stands at the time its owner's script gives it
+        if (w.seq == w.appliedSeq && !held) continue;
         int h = players::HandleOf(id);
         void* ped = h >= 0 ? GetPed(h) : nullptr;
         void* clump = Clump(ped);
         if (!clump || players::InAvatar(id) || players::SceneHeld(id)) continue;
+        if (w.seq == w.appliedSeq) {  // on to the newest time, which comes 20 times a second
+            for (void* a = game::anim::First(clump); a; a = game::anim::Next(a))
+                if (game::anim::Hierarchy(a) == w.applied && game::anim::Delta(a) >= 0.0f)
+                    if (float now = game::anim::Time(a), to = std::clamp(w.time, 0.0f, game::anim::Total(w.applied)); std::fabs(to - now) > 0.001f)
+                        game::anim::SetTime(a, now + (to - now) * 0.4f);
+            continue;
+        }
         void* hier = nullptr;
         if (w.on && !(hier = Find(w.block, w.key))) continue;  // its IFP is being loaded
         if ((Field<uint8_t>(ped, 0x585) & 1) && Field<void*>(ped, 0x708)) {  // in a vehicle here
-            if (!hier || !w.held || !players::ThrownOut(id)) continue;
+            // its script's over the seat's pose, not holding it (the host's CJ talks at the wheel), and its end
+            bool over = hier ? !w.held && (w.flags & F_PARTIAL_ANIM) : w.applied && w.overWalk;
+            if (!over && (!hier || !w.held || !players::ThrownOut(id))) continue;
         }
         static auto findTask = game::Fn<void* (*)(void*, int)>("_ZNK12CTaskManager20FindActiveTaskByTypeEi");
         if (hier && w.held && findTask && FlushImmediately) {
@@ -496,6 +506,7 @@ bool IsActivityBlock(int block) {
 }
 bool CurrentActivity(void* ped, Activity& out) {
     namespace an = game::anim;
+    bool seated = (Field<uint8_t>(ped, 0x585) & 1) && Field<void*>(ped, 0x708);  // in a vehicle: its script's alone
     void* named = TaskOf(ped, TASK_SIMPLE_NAMED_ANIM);
     void* script = named ? Field<void*>(named, kNamedAnim) : nullptr;  // only compared
     void* stealth = TaskOf(ped, TASK_SIMPLE_STEALTH_KILL);
@@ -518,6 +529,7 @@ bool CurrentActivity(void* ped, Activity& out) {
         int block = -1;
         // one blending in counts at once: a slow cross-fade's gap went out as an end
         if (an::Delta(a) < 0.0f || (an::Delta(a) == 0.0f && an::Amount(a) < 0.3f) || !an::Locate(an::Hierarchy(a), block)) continue;
+        if (seated && a != script) continue;
         uint16_t f = an::Flags(a);
         bool fall = !(f & (an::F_INDESTRUCTIBLE | an::F_SECONDARY)) && (f & (an::F_PARTIAL | an::F_LOOPED)) != (an::F_PARTIAL | an::F_LOOPED) &&
                     an::Group(a) != walk;
@@ -537,21 +549,25 @@ bool CurrentActivity(void* ped, Activity& out) {
     out.speed = an::Speed(best);
     void* tm = Tasks(ped);
     int primary = tm && GetActiveTask ? TaskType(GetActiveTask(tm)) : -1;  // CTaskSimplePlayerOnFoot is 0
-    out.held = (primary > 0 && !walked) || roll;
+    out.held = !seated && ((primary > 0 && !walked) || roll);
     return true;
 }
 Activity g_sent;
 float g_lastTime = 0.0f;
-uint64_t g_pacedMs = 0;
+uint64_t g_pacedMs = 0, g_heldMs = 0;
 void SendActivity(void* me) {
     Activity now;
-    bool on = !((Field<uint8_t>(me, 0x585) & 1) && Field<void*>(me, 0x708)) && CurrentActivity(me, now);
+    bool on = CurrentActivity(me, now);
     // the same one again shows up as its time going back (a looped one going back is its next lap)
     bool same = on && now.block == g_sent.block && now.key == g_sent.key && now.held == g_sent.held;
     // a new pace goes out at most four times a second (the gym bike's changes with every tap)
     bool paced = same && std::fabs(now.speed - g_sent.speed) > 0.1f && NowMs() - g_pacedMs > 250;
     if (paced) same = false, g_pacedMs = NowMs();
-    bool restarted = same && !(now.flags & F_LOOPED) && now.time + 0.25f < g_lastTime;
+    // Held by its script, which sets its time itself (POOL2's backswing: the cue's pull is the time of a strike standing at
+    // speed 0): the time goes out as it moves, or the copy stood through the whole pull (22.12)
+    bool moved = same && now.speed < 0.01f && std::fabs(now.time - g_sent.time) > 0.003f && NowMs() - g_heldMs >= 50;
+    if (moved) same = false, g_heldMs = NowMs();
+    bool restarted = same && now.speed >= 0.01f && !(now.flags & F_LOOPED) && now.time + 0.25f < g_lastTime;
     g_lastTime = on ? now.time : 0.0f;
     if (on ? same && !restarted : g_sent.block < 0) return;
     Writer w(proto::G_PLAYER_ANIM);
@@ -563,7 +579,7 @@ void SendActivity(void* me) {
         w.F32(now.time);
         w.U8(now.held ? 1 : 0);
         w.F32(now.speed);
-        if (!paced) LOGI("Activity animation %s/%08X (%s)", game::anim::BlockName(now.block), now.key, restarted ? "again" : "started");
+        if (!paced && !moved) LOGI("Activity animation %s/%08X (%s)", game::anim::BlockName(now.block), now.key, restarted ? "again" : "started");
     } else {
         w.U8(OP_ACTIVITY_END);
         LOGI("Activity animation ended");
@@ -779,7 +795,7 @@ void UpdateOurs() {
         // none (the PC's)
         auto lacks = [b](const char* name) { return name && UppercaseKey && !GetAnimation(UppercaseKey(name), Block(b)); };
         if (lacks(g_main) || lacks(e.in)) {
-            chat::Add(TR("Этой анимации нет в вашей игре.", "This animation is not in your game."), 0xFFFF6464);
+            chat::Add(TR("В вашей игре нет этой анимации.", "Your game does not have this animation."), 0xFFFF6464);
             if (g_with != 0xFF) SendPair(PAIR_STOP, g_with, e.id);
             return Over(me, true);
         }
@@ -912,9 +928,9 @@ void Answer(uint8_t who, uint16_t id, bool yes) {
     CVector at{};
     std::string why = WhyNot();
     CVector spot{};
-    if (why.empty() && (!e || Partner(&heading, &at) != who)) why = TR("Подойдите к напарнику ближе.", "Come closer to your partner.");
+    if (why.empty() && (!e || Partner(&heading, &at) != who)) why = TR("Подойдите ближе к напарнику.", "Get closer to your partner.");
     if (why.empty() && !Spot(at, heading, e->apart, spot))
-        why = TR("Здесь тесно. Отойдите на свободное место.", "There is no room here. Move to an open spot.");
+        why = TR("Здесь тесно. Отойдите на свободное место.", "There is not enough room here. Move to an open spot.");
     if (!why.empty()) {
         SendPair(PAIR_NO, who, id);
         chat::Add(why, 0xFFFF6464);
@@ -947,9 +963,9 @@ void HandlePair(uint8_t from, Reader& r) {
         g_asking = {from, id, NowMs() + kAnswerMs};
         int b = BlockOf(e->block);
         if (b >= 0) BlockReady(b);  // in memory by the answer
-        std::string what = English() ? e->en : e->ru;
-        ui::AskYesNo(TR("Анимация вдвоём", "A pair animation"),
-                     Format(TR("%s предлагает: %s.", "%s offers: %s."), name.c_str(), what.c_str()), TR("Да", "Yes"),
+        std::string what = TR(e->ru, e->en);
+        ui::AskYesNo(TR("Анимация вдвоём", "Animation for two"),
+                     Format(TR("%s предлагает: %s", "%s suggests: %s"), name.c_str(), what.c_str()), TR("Да", "Yes"),
                      TR("Нет", "No"), [from, id](bool yes) {
                          if (g_asking.who != from || g_asking.id != id || NowMs() >= g_asking.until) return;  // withdrawn, or too late
                          g_asking = {};
@@ -957,14 +973,14 @@ void HandlePair(uint8_t from, Reader& r) {
                      });
     } else if (op == PAIR_NO && g_asked.who == from) {
         g_asked = {};
-        chat::Add(Format(TR("%s отказывается.", "%s says no."), name.c_str()), 0xFFC8C8C8);
+        chat::Add(Format(TR("%s отказывается.", "%s declines."), name.c_str()), 0xFFC8C8C8);
     } else if (op == PAIR_BUSY && g_asked.who == from) {
         g_asked = {};
-        chat::Add(Format(TR("%s сейчас отвечает на другое приглашение.", "%s is answering another invitation now."), name.c_str()),
+        chat::Add(Format(TR("%s сейчас отвечает на другое приглашение.", "%s is answering another invitation right now."), name.c_str()),
                   0xFFC8C8C8);
     } else if (op == PAIR_WITHDRAW && g_asking.who == from) {
         g_asking = {};
-        chat::Add(Format(TR("%s отменяет приглашение.", "%s takes the invitation back."), name.c_str()), 0xFFC8C8C8);
+        chat::Add(Format(TR("%s отменяет приглашение.", "%s cancels the invitation."), name.c_str()), 0xFFC8C8C8);
     } else if (op == PAIR_GO && g_asked.who == from && g_asked.id == id && e) {
         g_asked = {};
         if (std::string why = WhyNot(); !why.empty()) {
@@ -1039,7 +1055,7 @@ void Update() {
     UpdateOurs();
     if (g_asked.who != 0xFF && NowMs() >= g_asked.until) {  // our invitation went unanswered (the PC's)
         if (net::Net().Peers().count(g_asked.who))
-            chat::Add(Format(TR("Нет ответа от игрока %s.", "No answer from %s."), net::Net().PeerName(g_asked.who).c_str()), 0xFFC8C8C8);
+            chat::Add(Format(TR("Игрок %s не ответил.", "%s did not answer."), net::Net().PeerName(g_asked.who).c_str()), 0xFFC8C8C8);
         g_asked = {};
     }
     if (net::Net().Online() && !(g_cutscene && *g_cutscene)) {
@@ -1083,13 +1099,13 @@ void Clear() {
 std::string WhyNot() {
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
     if (!me) return TR("Игра ещё не началась.", "The game has not started yet.");
-    if (g_cutscene && *g_cutscene) return TR("Сейчас идёт катсцена.", "A cutscene is on.");
-    if (Scripted()) return TR("Сейчас CJ управляет игра.", "The game controls CJ right now.");
+    if (g_cutscene && *g_cutscene) return TR("Сейчас идёт катсцена.", "A cutscene is playing.");
+    if (Scripted()) return TR("Сейчас игра сама управляет CJ.", "The game is controlling CJ right now.");
     if ((Field<uint8_t>(me, 0x585) & 1) && Field<void*>(me, 0x708)) return TR("Сначала выйдите из транспорта.", "Get out of the vehicle first.");
     if (Ducking(me)) return TR("Сначала встаньте.", "Stand up first.");
     // bIsStanding, bIsInTheAir, TASK_SIMPLE_SWIM
     if (!(Field<uint8_t>(me, 0x584) & 1) || (Field<uint8_t>(me, 0x585) & 2) || TaskOf(me, 1304))
-        return TR("CJ должен стоять на земле.", "CJ must stand on the ground.");
+        return TR("CJ должен стоять на земле.", "CJ has to stand on the ground.");
     // the game's task on CJ (not on foot, not a script's animation), dead, on the phone, a thing of the game in the hands
     // (a crate, a tray: our emote's own thing goes with the next emote), on a car, an RC toy (the PC's WhyNot)
     void* tm = Tasks(me);
@@ -1108,14 +1124,15 @@ bool Play(const Emote& e, std::string& why) {
     if (!why.empty()) return false;
     if (e.kind == PAIR) {  // the other player is asked first
         int who = net::Net().Online() ? Partner() : -1;
-        if (who < 0) return why = TR("Подойдите к напарнику ближе.", "Come closer to your partner."), false;
+        if (who < 0) return why = TR("Подойдите ближе к напарнику.", "Get closer to your partner."), false;
         if (g_asked.who != 0xFF && NowMs() < g_asked.until)
-            return why = TR("Приглашение уже отправлено. Ждём ответа.", "The invitation is sent. Waiting for the answer."), false;
+            return why = TR("Приглашение уже отправлено. Ждём ответа.", "The invitation has been sent. Waiting for an answer."), false;
         SendPair(PAIR_ASK, (uint8_t)who, e.id);
         g_asked = {(uint8_t)who, e.id, NowMs() + kAnswerMs};
         int b = BlockOf(e.block);
         if (b >= 0) BlockReady(b);
-        chat::Add(Format(TR("Приглашение отправлено игроку %s.", "Invitation sent to %s."), net::Net().PeerName((uint8_t)who).c_str()),
+        chat::Add(Format(TR("Приглашение отправлено игроку %s.",
+                            "The invitation to %s has been sent."), net::Net().PeerName((uint8_t)who).c_str()),
                   0xFFC8C8C8);
         return true;
     }

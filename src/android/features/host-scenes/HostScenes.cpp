@@ -157,7 +157,7 @@ void HandleScreen(uint8_t from, Reader& r) {
 // first and the start second (the start goes to 0xCF8 and 0xC98, the end to 0xD04 and 0xCA4, ProcessScriptedCommands
 // moves from the first to the second), LerpFOV the start first; the persist bytes 0xD22, 0xD23 and 0xD21 hold the end.
 // The scene's end, a stale stream (1.5 s), our own mission, cutscene or death give our camera back.
-enum : uint8_t { SCENE_SAMPLE = 1, SCENE_END = 2 };
+enum : uint8_t { SCENE_SAMPLE = 1, SCENE_END = 2, SCENE_CREDITS = 3 };
 struct SceneSample {
     uint8_t scene = 0, shot = 0;
     uint32_t ms = 0;  // the host's clock
@@ -187,9 +187,25 @@ void (*LerpFov)(void*, float, float, float, bool) = nullptr;            // CCame
 float Dist(const CVector& a, const CVector& b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
 CVector Lerp(const CVector& a, const CVector& b, float t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t}; }
 
+// The story's credits ("End of the Line", the PC's CreditsUpdate): the host's script flies the camera over six places of
+// the map with its CJ over it, so that the city loads there, and waits 11 s in the dark with CJ at the next place already.
+// Our own game draws them and plays their music, and our CJ goes with the host's, over the camera and out of the picture.
+struct Credits {
+    bool told = false, on = false, music = false;  // the host's roll, ours do, our track is asked for and does not play yet
+    uint64_t toldMs = 0;
+} g_credits;
+void EndCredits();
+
 void HandleSceneCam(uint8_t from, Reader& r) {
     uint8_t op = r.U8();
     auto& s = net::Net();
+    if (op == SCENE_CREDITS) {
+        bool on = r.U8() != 0;
+        if (!r.Ok() || from != s.HostId() || s.IsHost()) return;
+        if (!on) EndCredits();
+        else if (!g_credits.told) g_credits.told = true, g_credits.toldMs = NowMs();
+        return;
+    }
     if (op == SCENE_END) {
         uint8_t id = r.U8();
         if (!r.Ok() || from != s.HostId() || s.IsHost()) return;
@@ -212,14 +228,19 @@ void HandleSceneCam(uint8_t from, Reader& r) {
     g_sceneLast = m, g_sceneHave = true, g_sceneNew = true;
 }
 
+// CPlayerInfo::m_nPlayerState of CWorld::Players[0] (+0x118, CPlayerInfo::ArrestPlayer): dead or busted
+bool Down(void* me) {
+    static auto* players = (const uint8_t*)game::Addr("_ZN6CWorld7PlayersE");
+    return Field<float>(me, kHealth) <= 0.0f || (players && players[0x118] != 0);
+}
+
 bool SceneWatchable(bool keep) {
     void* me = FindPlayerPed(-1);
     int h = players::HandleOf(net::Net().HostId());
     void* host = h >= 0 ? GetPed(h) : nullptr;
-    if (!me || !host || g_cs != 0 || (OnMission && OnMission()) || Field<float>(me, kHealth) <= 0.0f) return false;
-    // CPlayerInfo::m_nPlayerState of CWorld::Players[0] (+0x118, CPlayerInfo::ArrestPlayer): dead or busted
-    static auto* players = (const uint8_t*)game::Addr("_ZN6CWorld7PlayersE");
-    if (players && players[0x118] != 0) return false;
+    if (!me || !host || g_cs != 0 || (OnMission && OnMission()) || Down(me)) return false;
+    // our CJ is up there with the host's, or at the next place already
+    if (g_credits.on) return Field<int8_t>(me, 0x4B) == g_sceneLast.area;
     // our own camera free to start: no shop, door or stunt camera of ours (CCamera::m_bLookingAtPlayer 0x31,
     // m_bPlayerIsInGarage 0x2C; the PC's 0x2B and 0x26)
     if (!keep && g_camera && (!Field<uint8_t>(g_camera, 0x31) || Field<uint8_t>(g_camera, 0x2C))) return false;
@@ -771,6 +792,12 @@ CVector ClearSide(const CVector& at, float heading, const CVector& ours) {
     return ours;
 }
 
+// by the host's spot: the first partner at its right hand, the second at its left, the third behind it
+CVector BesideHost(const CVector& at, float heading, int rank) {
+    float a = heading + (rank == 1 ? 3.14159265f : rank >= 2 ? -1.5707963f : 0.0f);
+    return {at.x + std::cos(a) * 1.5f, at.y + std::sin(a) * 1.5f, at.z};
+}
+
 void StandClearOfWall() {
     WallCheck& w = g_wallCheck;
     void* me = FindPlayerPed(-1);
@@ -860,8 +887,7 @@ void Follow(Reader& r, int32_t area) {
         return;
     }
     int rank = std::max(players::PartnerRank(s.MyId()), 0);
-    float a = heading + (rank == 1 ? 3.14159265f : rank >= 2 ? -1.5707963f : 0.0f);  // right hand, left, behind
-    CVector at{to.x, to.y, to.z}, p{to.x + std::cos(a) * 1.5f, to.y + std::sin(a) * 1.5f, to.z};
+    CVector at{to.x, to.y, to.z}, p = BesideHost(at, heading, rank);
     if (rank >= 1) {
         p = ClearSide(at, heading, p);
         g_wallCheck = {true, at, p, heading, 0};
@@ -911,7 +937,8 @@ void Follow(Reader& r, int32_t area) {
         game::radar::LightArea(area, p.x, p.y);
         game::radar::UseStreetDoor(area, p.x, p.y, from.x, from.y);
         if (named)
-            chat::Add(Format(TR("%s начинает миссию. Вы перенесены к маркеру.", "%s starts the mission. You were brought to the marker."),
+            chat::Add(Format(TR("%s начинает миссию. Вы перемещены к маркеру.",
+                                "%s is starting a mission. You have been moved to the marker."),
                              s.PeerName(s.HostId()).c_str()),
                       0xFFC8C8C8);
     }
@@ -921,6 +948,94 @@ void Follow(Reader& r, int32_t area) {
     else LOGI("The host's mission moved it %.0f m (area %d to %d): following",
               std::sqrt((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y) + (to.z - from.z) * (to.z - from.z)),
               fromArea, area);
+}
+
+// ---- the story's credits (g_credits)
+constexpr int kCreditsTrack = 9, kSkipWidget = 0x29;       // the script's PRELOAD_BEAT_TRACK before them; their skip button
+const CVector kAfterCredits{2494.48f, -1684.64f, 13.51f};  // where the script sets CJ down after them, by his house
+constexpr float kAfterCreditsHeading = 3.546f;             // degrees
+
+// The game draws them from here after its fade (Render2dStuffAfterFade, Idle). CCredits::bCreditsGoing is up for the time
+// of the drawing alone and the skip button away: CCredits::Update ends them at a tap on it, and skipping is the host's.
+void (*o_renderCredits)() = nullptr;
+bool* g_creditsGoing = nullptr;
+void** g_widgets = nullptr;  // CTouchInterface::m_pWidgets
+// This build's lines stand three times further apart than the PC's (scale * 3 * 20 against scale * 20, the gaps * 25 the
+// same way) and go up at the PC's pace (a pixel in 23 ms), so together a phone's credits lagged behind the PC's three times
+// over, 12 minutes against 4 (23.12). Online they go three times faster: the same line at the same moment for everybody.
+// A partner's by the real clock: this build's game clock drops each frame's part of a millisecond.
+uint32_t* g_creditsStart = nullptr;       // CCredits::CreditsStartTime
+const uint32_t* g_gameTime = nullptr;     // CTimer::m_snTimeInMilliseconds
+constexpr uint32_t kCreditsPace = 3;
+void H_renderCredits() {
+    bool ours = g_credits.on && g_creditsGoing && g_widgets;
+    if (!g_creditsStart || !g_gameTime || (!ours && !(net::Net().Online() && g_creditsGoing && *g_creditsGoing))) return o_renderCredits();
+    uint32_t was = *g_creditsStart, passed = ours ? (uint32_t)(NowMs() - g_credits.toldMs) : *g_gameTime - was;
+    *g_creditsStart = *g_gameTime - passed * kCreditsPace;
+    if (ours) {
+        void* button = std::exchange(g_widgets[kSkipWidget], nullptr);
+        *g_creditsGoing = true;
+        o_renderCredits();
+        *g_creditsGoing = false;
+        g_widgets[kSkipWidget] = button;
+    } else {
+        o_renderCredits();
+    }
+    *g_creditsStart = was;
+}
+
+void EndCredits() {
+    bool on = std::exchange(g_credits, {}).on;
+    void* me = on ? FindPlayerPed(-1) : nullptr;
+    if (!me) return;
+    Cmd(0x0955).Run();             // STOP_BEAT_TRACK
+    Cmd(0x043C).I(1).Run();        // SET_MUSIC_DOES_FADE
+    g_watchFollowed = false;       // not beside a host still up in the air (StopWatching)
+    int h = GetPedRef(me);
+    Cmd(0x04D7).I(h).I(0).Run();  // FREEZE_CHAR_POSITION off
+    LOGI("The credits are over here");
+    if (Down(me)) return;          // the hospital takes it from here
+    Cmd(0x0792).I(h).Run();        // CLEAR_CHAR_TASKS_IMMEDIATELY, as the script: one of the places is the bay
+    Cmd(0x03CB).F(kAfterCredits.x).F(kAfterCredits.y).F(kAfterCredits.z).Run();  // LOAD_SCENE
+    float heading = kAfterCreditsHeading / 57.29578f;
+    CVector p = ClearSide(kAfterCredits, heading, BesideHost(kAfterCredits, heading, std::max(players::PartnerRank(net::Net().MyId()), 0)));
+    Cmd(0x00A1).I(h).F(p.x).F(p.y).F(p.z - 1.0f).Run();  // SET_CHAR_COORDINATES
+    Cmd(0x0173).I(h).F(kAfterCreditsHeading).Run();      // SET_CHAR_HEADING
+}
+
+// shortcut: a partner who joins while they roll sees none, worth a resend to it if anyone asks
+void CreditsUpdate() {
+    if (!g_credits.told) return;
+    void* me = FindPlayerPed(-1);
+    float x, y, z;
+    int8_t area;
+    int mode;
+    bool host = players::StateOf(net::Net().HostId(), x, y, z, area, mode);
+    if (!g_credits.on) {
+        // after our copy of the last cutscene, and as any scene of the host's: not in a shop, in the air, on a vehicle's back
+        if (!host || g_cs != 0 || g_inScene || (OnMission && OnMission()) || (g_miniGame && *g_miniGame) || Down(me) ||
+            InAirOrWater(me) || Field<void*>(me, kAttachedTo) || Field<int8_t>(me, 0x4B) != 0)
+            return;
+        g_credits.on = g_credits.music = true;
+        Cmd(0x043C).I(0).Run();              // SET_MUSIC_DOES_FADE: it plays on through the dark
+        Cmd(0x0952).I(kCreditsTrack).Run();  // PRELOAD_BEAT_TRACK
+        if (InCar(me)) {
+            CVector p = PosOf(me);
+            Cmd(0x0362).I(GetPedRef(me)).F(p.x).F(p.y).F(p.z).Run();  // WARP_CHAR_FROM_CAR_TO_COORD
+        }
+        LOGI("The host's credits roll here (%d ms after its own)", (int)(NowMs() - g_credits.toldMs));
+    }
+    if (!host || Down(me)) return EndCredits();
+    if (g_credits.music) {
+        int status = 0;
+        Cmd(0x0953).Out(&status).Run();  // GET_BEAT_TRACK_STATUS: 2 loaded
+        if (status == 2) Cmd(0x0954).Run(), g_credits.music = false;  // PLAY_BEAT_TRACK
+    }
+    // apart from the host's copy and the other partners': SET_CHAR_COORDINATES clears its place of whoever stands in it
+    CVector at{x, y, z + 3.0f * (float)(1 + std::max(players::PartnerRank(net::Net().MyId()), 0))};
+    int h = GetPedRef(me);
+    if (Dist(PosOf(me), at) > 0.05f) Cmd(0x00A1).I(h).F(at.x).F(at.y).F(at.z - 1.0f).Run();
+    Cmd(0x04D7).I(h).I(1).Run();  // FREEZE_CHAR_POSITION
 }
 
 // ---- skipping a cutscene takes everybody (the PC's): the skip button only asks, the host skips once all players in its
@@ -1097,6 +1212,11 @@ void Install() {
     TrackLinear = Fn<void (*)(void*, CVector*, CVector*, float, bool)>("_ZN7CCamera17VectorTrackLinearEP7CVectorS1_fb");
     LerpFov = Fn<void (*)(void*, float, float, float, bool)>("_ZN7CCamera7LerpFOVEfffb");
     net::Net().SetHandler(proto::G_SCENE_CAM, HandleSceneCam);
+    g_creditsGoing = (bool*)game::Addr("_ZN8CCredits13bCreditsGoingE");
+    g_creditsStart = (uint32_t*)game::Addr("_ZN8CCredits16CreditsStartTimeE");
+    g_gameTime = (const uint32_t*)game::Addr("_ZN6CTimer22m_snTimeInMillisecondsE");
+    g_widgets = (void**)game::Addr("_ZN15CTouchInterface10m_pWidgetsE");
+    game::Hook("_ZN8CCredits6RenderEv", (void*)H_renderCredits, (void**)&o_renderCredits);
     g_overlay = (uintptr_t)game::Addr("_ZN12CCutsceneMgr14Update_overlayEv");
     partner::sceneHero = [] { return sceneHero ? sceneHero() : nullptr; };
     CutsceneTimeMsFn = Fn<uint32_t (*)()>("_ZN12CCutsceneMgr29GetCutsceneTimeInMillesecondsEv");
@@ -1132,7 +1252,7 @@ void Update() {
         else if (!voteWithoutScene) voteWithoutScene = NowMs();
         else if (NowMs() - voteWithoutScene > 3000) SkipVote(s.MyId(), true);
     }
-    if (s.Online() && !s.IsHost()) SceneUpdate(), KeepFrozen();
+    if (s.Online() && !s.IsHost()) CreditsUpdate(), SceneUpdate(), KeepFrozen();
     if (s.Online() && !s.IsHost()) SeatWithHost(), StandClearOfWall();
     if (g_cs == 0) return;
     if (g_cs == 1 && g_startAsked && g_loadStatus && *g_loadStatus == 2) {
@@ -1166,6 +1286,7 @@ void Update() {
 void OnWorldGone() {
     g_weFaded = g_weWide = g_weFroze = g_hostBlack = false;
     g_watching = g_sceneHave = false;
+    g_credits = {};
     g_cs = 0;
     g_car = g_seat = -1;
     g_spots.clear();
@@ -1181,6 +1302,7 @@ void Clear() {
     g_skipOpen = g_skipHeld = false;
     g_skipYes.clear();
     g_skipNo = 0xFF, g_skipNoMs = 0;
+    if (FindPlayerPed) EndCredits();
     if (FindPlayerPed && FindPlayerPed(-1)) StopWatching();
     g_watching = g_sceneHave = false;
     if (g_cs == 2 && g_running && *g_running && SkipCutscene) SkipCutscene();
@@ -1199,7 +1321,7 @@ void Draw() {
     std::string line;
     if (!g_skipOpen) {
         if (g_skipNo != 0xFF && g_skipNo != me && g_skipNoMs && NowMs() - g_skipNoMs < 3000)
-            line = Format(TR("%s хочет досмотреть", "%s wants to keep watching"), s.PeerName(g_skipNo).c_str());
+            line = Format(TR("%s хочет досмотреть катсцену", "%s wants to keep watching"), s.PeerName(g_skipNo).c_str());
     } else {
         std::string yes, wait;
         int yesCount = 0;
@@ -1209,14 +1331,14 @@ void Draw() {
             list += (list.empty() ? "" : ", ") + s.PeerName(id);
             yesCount += g_skipYes.count(id) ? 1 : 0;
         }
-        if (g_skipYes.count(me)) line = wait.empty() ? "" : Format(TR("Ждём ответа %s", "Waiting for %s"), wait.c_str());
+        if (g_skipYes.count(me)) line = wait.empty() ? "" : Format(TR("Ждём ответа %s", "Waiting for %s to answer"), wait.c_str());
         else if (!yes.empty())
             line = Format(yesCount > 1 ? TR("%s хотят пропустить катсцену", "%s want to skip the cutscene")
                                        : TR("%s хочет пропустить катсцену", "%s wants to skip the cutscene"),
                           yes.c_str());
     }
     if (line.empty()) return;
-    float W = ui::ScreenW(), H = ui::ScreenH(), size = 0.032f, lh = ui::LineHeight(size);
+    float W = ui::ScreenW(), H = ui::ScreenH(), size = ui::Within(line, 0.032f, W * 0.8f), lh = ui::LineHeight(size);
     float w = ui::TextWidth(line, size) + lh, y = H * 0.12f;
     ui::Rect(W * 0.5f - w * 0.5f, y - lh * 0.3f, W * 0.5f + w * 0.5f, y + lh * 1.2f, 0xB0000000);
     ui::Reserve(W * 0.5f - w * 0.5f, y - lh * 0.3f, W * 0.5f + w * 0.5f, y + lh * 1.2f);

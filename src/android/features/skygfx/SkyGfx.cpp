@@ -434,7 +434,7 @@ void SetFilter(int mode) {
     Cfg().Save();
 }
 
-void Install() {
+void Install(bool otherFell) {
     std::string starting = ModsDir() + ".skygfx-starting";
     struct stat st;
     bool loaded = elf::Find(kFile, g_sky);
@@ -444,7 +444,9 @@ void Install() {
         // with nothing wrong); then it is in again from the next start.
         if (stat(starting.c_str(), &st) == 0) {
             unlink(starting.c_str());
-            if (exits::LastClosedByPlayer()) {
+            if (otherFell) {  // the guard of the .so mods named the one it fell in: the Russian of SanLTD, 18.12
+                LOGI("SkyGFX: the last start fell with another mod: in again from the next start");
+            } else if (exits::LastClosedByPlayer()) {
                 LOGI("SkyGFX: the last start with it was closed by the player before the game: in again from the next start");
             } else {
                 if (Cfg().skygfx) SetEnabled(false);
@@ -486,21 +488,24 @@ void Install() {
     LOGI("SkyGFX Mobile found: %s", g_on ? "fitted to 2.11.311 in part" : "its parts left out");
 }
 
-bool g_ran = false;  // the loader's mark is gone
+bool g_ran = false;    // the loader's mark is gone
+bool g_world = false;  // the world has shown
 
-// The loader's marks go, SkyGFX's and the graphics mods': a crash after this is no reason to leave them out next time
+// The loader's marks, SkyGFX's and those of the player's game files: a crash after this is no reason to leave them out
+// next time
 void Ran() {
     g_ran = true;
     unlink((ModsDir() + ".skygfx-starting").c_str());
-    apk::PlayerRan();
+    apk::PlayerGot(g_world);
 }
 
 // The start with it went well once the world showed for 10 s (its hooks draw it) or the game ran for a minute (the
-// title's menu alone)
+// title's menu alone). The player's game files wait for the world: most of data is read with it (22.12, a foreign
+// peds.ide felled the game there)
 void Update() {
     static uint64_t since = 0, worldSince = 0;
     if (g_filter && g_filterSeen >= 0 && *g_filter != g_filterSeen) SetFilter(*g_filter);  // chosen in SAUtils' menu
-    if (g_ran) return;
+    if (g_world) return;
     static auto findPlayer = game::Fn<void* (*)(int)>("_Z13FindPlayerPedi");
     uint64_t now = NowMs();
     if (!since) since = now;
@@ -509,7 +514,8 @@ void Update() {
     } else {
         worldSince = 0;
     }
-    if ((worldSince && now - worldSince > 10000) || now - since > 60000) Ran();
+    g_world = worldSince && now - worldSince > 10000;
+    if (g_world || (!g_ran && now - since > 60000)) Ran();
 }
 
 }  // namespace coop::skygfx

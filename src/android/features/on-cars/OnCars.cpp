@@ -33,6 +33,11 @@ constexpr uint16_t kOnTrain = 0xFFFF;  // a train is no shared vehicle: each gam
 // the mobile CPed: m_pAttachedTo 0x150 (CPed::DettachPedFromEntity clears it), m_nPedType 0x720, bInVehicle bit 0 of
 // 0x585 with m_pVehicle 0x708; CEntity's type in the low 3 bits of 0x5A (2 a vehicle)
 constexpr int kAttachedTo = 0x150, kPedType = 0x720, kFlags1 = 0x585, kPedVehicle = 0x708, kTypeStatus = 0x5A;
+// On a fire truck's ladder: below -900 m CPed::PositionAttachedPed (0x590E9C) takes the ladder's frame (0x8A8, a 544 alone)
+// for the vehicle and adds 1000 back ("End of the Line": -1000.16 and -999.25). The 40 m limit dropped Sweet's word there
+// (20.12). On a vehicle without the frame the person would stand 1000 m below it.
+bool OnLadder(const CVector& offset) { return offset.z < -900.0f; }
+bool HasLadder(void* v) { return Field<int16_t>(v, 0x32) == 544 && Field<void*>(v, 0x8A8); }
 
 struct OnCar {
     bool on = false;
@@ -89,10 +94,11 @@ void Handle(uint8_t from, Reader& r) {
     a.range = r.F32();
     a.weapon = r.I32();
     a.flags = r.Remaining() ? r.U8() : 0;
-    // 40 m: the AT-400's cockpit is 21 m before its middle (the PC's aboard)
+    // 40 m: the AT-400's cockpit is 21 m before its middle (the PC's aboard). A mission's people alone stand on a ladder
+    bool ladder = OnLadder({o.x, o.y, o.z});
     if (!r.Ok() || from == net::Net().MyId() || !std::isfinite(o.x) || !std::isfinite(o.y) || !std::isfinite(o.z) ||
-        std::fabs(o.x) > 40.0f || std::fabs(o.y) > 40.0f || std::fabs(o.z) > 40.0f || !std::isfinite(a.range) ||
-        a.weapon < 0 || a.weapon > 46 || (a.kind != 2 && a.kind != 3))
+        std::fabs(o.x) > 40.0f || std::fabs(o.y) > 40.0f || std::fabs(ladder ? o.z + 1000.0f : o.z) > 40.0f ||
+        !std::isfinite(a.range) || a.weapon < 0 || a.weapon > 46 || (a.kind != 2 && a.kind != 3) || (ladder && a.kind == 3))
         return;
     // the host's CJ as its mission's gunner (not riding a vehicle with no seat for him): ours goes beside it (gunner)
     auto& s = net::Net();
@@ -165,6 +171,10 @@ void Apply() {
         void* p = h >= 0 ? GetPed(h) : nullptr;
         bool onTrain = it->on && it->car == kOnTrain;
         void* car = !it->on ? nullptr : onTrain ? LocalCarriage() : vehicles::VehicleOf(it->car);
+        if (car && OnLadder(it->offset) && !HasLadder(car)) {
+            it = g_wait.erase(it);
+            continue;
+        }
         // on: out of the seat first (the mission took it out in the same frame, the copy follows its state)
         bool ready = p && p != me && (!it->on || (car && !InCar(p) && GunReady(it->weapon)));
         if (ready) {

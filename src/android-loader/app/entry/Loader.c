@@ -23,6 +23,7 @@
 #include <link.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <errno.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -31,6 +32,7 @@
 #include <unistd.h>
 
 #include "common/config/version/Version.h"
+#include "shared/lib/mod-settings/ModSettings.h"
 #include "shared/lib/mod-source/ModSource.h"
 #include "shared/lib/player-files/PlayerFiles.h"
 #include "shared/lib/port-files/PortFiles.h"
@@ -318,20 +320,58 @@ static void PlaceSkyGfx(void) {
 // player's own copy made for 2.10 (a 64-bit library named after the mod that carries its GUID) works in part at best:
 // AML keeps the first of two mods with one GUID, so that copy becomes *.2.10.bak and ours goes in its place. A player
 // without the mod gets nothing, and one who takes ours out keeps it out. Another APK updates the copy we put in (MarkOf).
+// One with a switch (the patcher's --jpatch, as its author made it) is for everybody while coop.ini does not say 0: it comes
+// in without a copy of the player's, and beside one it stays out.
 typedef struct {
-    const char *file, *word, *guid;
+    const char *file, *word, *guid, *section;
 } Port;
 static const Port kPorts[] = {
-    {"libSAUtils64.so", "sautils", "net.rusjj.gtasa.utils"},
-    {"libGPS64.so", "gps", "net.dk22pac.rusjj.gps"},
-    {"libMoreSettings64.so", "moresettings", "net.rusjj.gtasa.moresettings"},
+    {"libSAUtils64.so", "sautils", "net.rusjj.gtasa.utils", NULL},
+    {"libGPS64.so", "gps", "net.dk22pac.rusjj.gps", NULL},
+    {"libMoreSettings64.so", "moresettings", "net.rusjj.gtasa.moresettings", NULL},
+};
+static const Port kJPatch = {"libJPatch64.so", "jpatch", "net.rusjj.jpatch", "[jpatch]"};
+// What of JPatch is off with SA:COOP till the player turns it on: gangs another to each game, more people and cars than the
+// players' games share, saving and fires, which SA:COOP has hold of, models let go that the copies of players need, an aim
+// by the phone's tilt that nobody asked for, a frame drawn without the wait for the last one (the game's queue to its
+// render thread is another one than 2.10's), weapons taken at a death, which SA:COOP gives back, and the cheats' own list.
+// Four of SCMFixes go wrong on 64 bits by themselves: they take a command's values for 8 bytes each, the game keeps them by
+// 4. MouseFix writes past the table of keys of this build, and one of its hooks, which it shares with MeleeLockOnAnyPed,
+// would go with it.
+// New ones go to the end: the mark counts those already put in.
+static const ModSetting kJPatchTogether[] = {
+    {"Gameplay", "MIX_HostileGangs", "1", "0"},
+    {"Gameplay", "MorePeds", "1", "0"},
+    {"Gameplay", "BuffMaxPedsCount", "1", "0"},
+    {"Gameplay", "BuffMaxCarsCount", "1", "0"},
+    {"Gameplay", "PedsCatchingInFire", "1", "0"},
+    {"Gameplay", "SafeSaving", "1", "0"},
+    {"Gameplay", "IS_UnloadUnusedModels", "1", "0"},
+    {"Gameplay", "GyroscopeAiming_FirstPerson", "1", "0"},
+    {"Gameplay", "GyroscopeAiming_ThirdPerson", "1", "0"},
+    {"Gameplay", "OptimizeFrameOverlap", "1", "0"},
+    {"Gameplay", "WeaponPenaltyIfDied", "1", "0"},
+    {"Gameplay", "FixCheats", "1", "0"},
+    {"SCMFixes", "FixGymWorkoutDate", "1", "0"},
+    {"SCMFixes", "MichelleDatingFix", "1", "0"},
+    {"SCMFixes", "FixHighFPSOpcode034D", "1", "0"},
+    {"SCMFixes", "FixHighFPSOpcode034E", "1", "0"},
+    {"Gameplay", "MouseFix", "1", "0"},
 };
 
-static void PlacePort(const char* apkDir, const char* mods, const Port* port) {
+static void WriteMark(const char* path, const char* mark) {
+    FILE* f = fopen(path, "w");
+    if (!f) return;
+    fputs(mark, f);
+    fclose(f);
+}
+
+// 1: ours is in mods/
+static int PlacePort(const char* apkDir, const char* mods, const Port* port) {
     char from[600], to[600], markPath[600], mark[64], was[64] = {0};
     snprintf(from, sizeof from, "%s/%s", apkDir, port->file);
     struct stat st;
-    if (stat(from, &st) != 0) return;  // an APK without the ports
+    if (stat(from, &st) != 0) return 0;  // an APK without it
     snprintf(to, sizeof to, "%s/%s", mods, port->file);
     snprintf(markPath, sizeof markPath, "%s/.%s-from-apk", mods, port->file);
     MarkOf(mark, &st);
@@ -344,7 +384,15 @@ static void PlacePort(const char* apkDir, const char* mods, const Port* port) {
     if (sscanf(was, "%lld", &wasSize) != 1) wasSize = -1;
     struct stat there;
     int placed = stat(to, &there) == 0, ours = placed && wasSize == (long long)there.st_size;
-    if (was[0] && !placed) unlink(markPath);  // the player took ours out
+    // 22.12: a tester had put in the very file the APK carries. As the player's own copy it kept a message at every start,
+    // the switch did nothing and SA:COOP's settings did not go in
+    if (port->section && placed && !ours && there.st_size == st.st_size && PortSameBytes(from, to)) {
+        ours = 1;
+        snprintf(was, sizeof was, "%s", mark);
+        WriteMark(markPath, mark);
+        Log("%s in %s is the APK's own file", port->file, mods);
+    }
+    if (was[0] && !ours) unlink(markPath);  // the player took ours out, or put his own in its place
     int theirs = 0;
     DIR* dir = opendir(mods);
     if (dir) {
@@ -357,25 +405,63 @@ static void PlacePort(const char* apkDir, const char* mods, const Port* port) {
             char path[600], bak[620];
             snprintf(path, sizeof path, "%s/%s", mods, name);
             if (!PortIsElf64(path) || !PortFileCarries(path, port->guid)) continue;
+            if (port->section) {
+                theirs = 1;
+                Log("%s: the player's own copy is taken, not the APK's", name);
+                continue;
+            }
             snprintf(bak, sizeof bak, "%s/%.*s.2.10.bak", mods, (int)(len - 3), name);
-            if (rename(path, bak) == 0) {
+            // 19.12: a player's two stayed as they were and the game fell with them, with no word here why
+            if (rename(path, bak) == 0 || (CopyFile(path, bak) && unlink(path) == 0)) {
                 theirs = 1;
                 Log("%s: the player's copy made for 2.10 is now %.*s.2.10.bak", name, (int)(len - 3), name);
+            } else {
+                Log("%s: the player's copy made for 2.10 could not be moved away: %s", name, strerror(errno));
             }
         }
         closedir(dir);
     }
-    if (!theirs && !(ours && strcmp(was, mark) != 0)) return;  // nothing of theirs, or ours is this APK's
+    int wanted = port->section ? !theirs && SwitchedOn(port->section, "enabled") : 0;
+    if (port->section && !wanted) {
+        if (ours) unlink(to), unlink(markPath);
+        if (!theirs) Log("%s turned off", port->file);
+        return 0;
+    }
+    int latest = ours && strcmp(was, mark) == 0;
+    if (port->section ? latest : !theirs && (!ours || latest)) return ours;  // nothing of theirs, or ours is this APK's
     if (!CopyFile(from, to)) {
         Log("could not put %s from the APK into %s", port->file, mods);
-        return;
+        return ours;
     }
-    f = fopen(markPath, "w");
+    WriteMark(markPath, mark);
+    Log("%s from the APK put into %s", port->file, mods);
+    return 1;
+}
+
+static void PlaceJPatch(const char* apkDir, const char* mods) {
+    enum { COUNT = sizeof kJPatchTogether / sizeof kJPatchTogether[0] };
+    if (!PlacePort(apkDir, mods, &kJPatch)) return;
+    char path[600], mark[600];
+    int put = 0;
+    snprintf(mark, sizeof mark, "%s/.%s-settings", mods, kJPatch.file);
+    FILE* f = fopen(mark, "r");
     if (f) {
-        fputs(mark, f);
+        if (fscanf(f, "%d", &put) != 1 || put < 0) put = 0;
         fclose(f);
     }
-    Log("%s from the APK put into %s", port->file, mods);
+    if (put >= COUNT) return;
+    snprintf(path, sizeof path, "/storage/emulated/%u/Android/data/%s/configs", (unsigned)getuid() / 100000u, g_package);
+    mkdir(path, 0770);
+    snprintf(path + strlen(path), sizeof path - strlen(path), "/%s.ini", kJPatch.guid);  // Config of AML's SDK: the mod's GUID
+    if (!ModSettingsPut(path, kJPatchTogether + put, (size_t)(COUNT - put))) {
+        Log("could not put SA:COOP's settings of JPatch into %s: %s", path, strerror(errno));
+        return;
+    }
+    if ((f = fopen(mark, "w"))) {
+        fprintf(f, "%d", COUNT);
+        fclose(f);
+    }
+    Log("SA:COOP's settings of JPatch put into %s", path);
 }
 
 static void PlacePorts(void) {
@@ -388,6 +474,7 @@ static void PlacePorts(void) {
     *slash = 0;
     snprintf(mods, sizeof mods, "/storage/emulated/%u/Android/data/%s/mods", (unsigned)getuid() / 100000u, g_package);
     for (size_t i = 0; i < sizeof kPorts / sizeof kPorts[0]; ++i) PlacePort(apkDir, mods, &kPorts[i]);
+    PlaceJPatch(apkDir, mods);
 }
 
 // ---- starting AML ----
@@ -443,11 +530,12 @@ static int OnWake(int fd, int events, void* data) {
 // (files/graphics/<name>), then what lies in Android/data/<package>/files itself (audio, texdb, models...). The game opens
 // every file in NvFOpen: the APK by NvAPKOpen, then the packs by NvAPKOpenFromPack, both through the PLT. For a file of
 // theirs the first is told there is none, the second gives it. [files] replace = 0 of coop.ini turns the folder itself
-// off. The launcher has all these switches, so a game that does not start with such files can be got back; a mod the game
-// falls with at its first start goes off by itself (PlayerModStart).
+// off. The launcher has all these switches, so a game that does not start with such files can be got back; what the game
+// falls with at its first start goes off by itself (PlayerModStart, PlayerFolderStart).
 enum { MODS = 16 };
 static PlayerFiles g_own[MODS + 1];
 static int g_owns;
+static int g_tries;  // this start is the first with some of them
 static void* (*g_openFromApk)(const char*);  // an AAsset*
 
 static const unsigned char* VideoCaps(void) {
@@ -464,6 +552,14 @@ static size_t g_filesLength;
 
 // "graphics/PC Assets/", "" for the folder itself
 static const char* OwnName(int i) { return g_own[i].root + g_filesLength; }
+
+// where the ".on" that tells how its first start went is: a mod's lies in it, the folder's is files/coop/files.on
+static const char* OwnMark(int i) {
+    static char path[340];
+    if (*OwnName(i)) return g_own[i].root;
+    snprintf(path, sizeof path, "%scoop/files", g_files);
+    return path;
+}
 
 static void* OpenFromApkHook(const char* name) {
     const char* path;
@@ -484,12 +580,16 @@ __attribute__((visibility("default"))) int SacoopPlayerHas(const char* name) {
     return PlayerFilesAnswer(g_own, g_owns, name, VideoCaps(), &path) == FILE_PLAYERS;
 }
 
-// for the mod (features/skygfx), once the game has got to its menu or world: the graphics mods of this start are none it
-// falls with. And what kind of textures this phone takes, for the launcher to tell of a mod without them
-// (GraphicsMods.java): RQCaps is filled by now.
-__attribute__((visibility("default"))) void SacoopPlayerRan(void) {
+// for the mod (features/aml-compat/ModGuard): should this start fall, these files are the first to be suspected
+__attribute__((visibility("default"))) int SacoopPlayerTries(void) { return g_tries; }
+
+// for the mod (features/skygfx), once the game has got to its world (or, `world` 0, to its menu): none of the player's
+// files of this start is one it falls with. And what kind of textures this phone takes, for the launcher to tell of a mod
+// without them (GraphicsMods.java): RQCaps is filled by now.
+__attribute__((visibility("default"))) void SacoopPlayerGot(int world) {
     for (int i = 0; i < g_owns; ++i)
-        if (*OwnName(i) && g_own[i].count) PlayerModTell(g_own[i].root, MOD_RAN);
+        if (g_own[i].count && (world || PlayerModStart(OwnMark(i)) == MOD_STARTS))
+            PlayerModTell(OwnMark(i), world ? MOD_RAN : MOD_MENU);
     char path[340];
     snprintf(path, sizeof path, "%scoop/chip.txt", g_files);
     FILE* f = VideoCaps() ? fopen(path, "w") : NULL;
@@ -503,8 +603,14 @@ static void FindPlayerFiles(void) {
                                      (unsigned)getuid() / 100000u, g_package);
     if (g_filesLength >= sizeof g_files) return;
     int n = PlayerModsScan(g_own, MODS, g_files);
-    if (SwitchedOn("[files]", "replace")) PlayerFilesScan(&g_own[n++], g_files);
-    else Log("the player's own game files are turned off ([files] replace)");
+    int folder = SwitchedOn("[files]", "replace") ? n++ : -1;
+    if (folder >= 0) {
+        PlayerFiles* f = &g_own[folder];
+        PlayerFilesScan(f, g_files);
+        if (PlayerFolderStart(OwnMark(folder), f->sum) == MOD_STARTS) f->fell = 1, f->count = 0;
+    } else {
+        Log("the player's own game files are turned off ([files] replace)");
+    }
     size_t all = 0;
     for (int i = 0; i < n; ++i) all += g_own[i].count;
     if (all && !HookPlt(&g_game, "_Z9NvAPKOpenPKc", (void*)OpenFromApkHook, (void**)&g_openFromApk)) {
@@ -524,7 +630,11 @@ static void FindPlayerFiles(void) {
             if (*OwnName(i)) Log("%s: no files of the game in it", name);
             continue;
         }
-        if (*OwnName(i) && PlayerModStart(f->root) == MOD_NEW) PlayerModTell(f->root, MOD_STARTS);
+        if ((i == folder ? PlayerFolderStart(OwnMark(i), f->sum) : PlayerModStart(f->root)) != MOD_RAN) {
+            if (i == folder) PlayerFolderTry(OwnMark(i), f->sum);
+            else PlayerModTell(f->root, MOD_STARTS);
+            g_tries = 1;
+        }
         Log("%s: %zu files go in place of the game's:", name, f->count);
         enum { SHOWN = 80 };
         for (size_t k = 0; k < f->count && k < SHOWN; ++k) Log("  %s", f->list[k].key);

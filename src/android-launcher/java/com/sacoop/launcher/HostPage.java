@@ -1,5 +1,6 @@
 package com.sacoop.launcher;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -16,6 +17,19 @@ final class HostPage extends Page {
 
     HostPage() {
         focus = START;  // the settings stay from the last game
+    }
+
+    /** The languages the list of open games may name this game with, as lobby::kLanguages of the mod has them. */
+    static final String[] LANGUAGES = {"ru", "en", "es", "pt", "de", "fr", "it", "pl", "uk", "tr", "zh", "id"};
+
+    private static int own() {
+        return Arrays.asList(LANGUAGES).indexOf(Tr.lang);
+    }
+
+    /** the one of coop.ini, or the launcher's own */
+    private int language() {
+        int at = Arrays.asList(LANGUAGES).indexOf(app.ini.get("lobby", "language", ""));
+        return at >= 0 ? at : own();
     }
 
     @Override
@@ -49,8 +63,13 @@ final class HostPage extends Page {
             });
             editing = true;
         }
-        if (row(ui, LISTED, Tr.t("В списке игр", "In the games list"), listed ? Tr.t("Да", "Yes") : Tr.t("Нет", "No")))
-            set("lobby", "public", listed ? "0" : "1");
+        if (row(ui, LISTED, Tr.t("В списке игр", "In the games list"), listed ? Tr.name(LANGUAGES[language()]) : Tr.t("Нет", "No"))) {
+            // not listed, then in the launcher's own language, then in each other one, then not listed again
+            int own = own(), next = listed ? (language() + 1) % LANGUAGES.length : own;
+            boolean hide = listed && next == own;
+            if (!hide) ini.set("lobby", "language", LANGUAGES[next]);
+            set("lobby", "public", hide ? "0" : "1");
+        }
         String on = Tr.t("Вкл.", "On"), off = Tr.t("Выкл.", "Off"), may = Tr.t("Можно", "Yes"), mayNot = Tr.t("Нельзя", "No");
         toggle(ui, FIRE, Tr.t("Урон по своим", "Friendly fire"), "friendly_fire", false, on, off);
         toggle(ui, LIFE, Tr.t("Общая жизнь", "Shared life"), "shared_life", false, on, off);
@@ -73,26 +92,23 @@ final class HostPage extends Page {
     private void note(Ui ui) {
         switch (focus) {
             case SAVE:
-                ui.note(Tr.t("Сохранение", "Save"), Saves.about(slot(), slots) + Tr.t("Перед каждой игрой лаунчер делает копию сохранений. Вернуть её можно в списке слотов.",
-                        "Before each game the launcher copies the saves. A copy can be put back in the list of slots."), WIDE);
+                ui.note(Tr.t("Сохранение", "Save"), Saves.about(slot(), slots) + Tr.t("Перед каждой игрой лаунчер копирует ваши сохранения. Вернуть копию можно в списке слотов.", "The launcher copies your saves before each game. You can restore a copy in the list of slots."), WIDE);
                 break;
-            case PLAYERS: ui.note(Tr.t("Игроков", "Players"), Tr.t("Считая вас.", "You count too."), WIDE); break;
+            case PLAYERS: ui.note(Tr.t("Игроков", "Players"), Tr.t("Вместе с вами.", "Including you."), WIDE); break;
             case PASSWORD:
-                ui.note(Tr.t("Пароль", "Password"), Tr.t("Без пароля войдёт любой, у кого есть код.", "Without a password anyone with the code gets in."), WIDE);
+                ui.note(Tr.t("Пароль", "Password"), Tr.t("Без пароля войдёт любой, у кого есть код.", "Without a password anyone with the code can join."), WIDE);
                 break;
             case LISTED:
-                ui.note(Tr.t("В списке игр", "In the games list"), Tr.t("Игру увидят все в лаунчере. Войдёт только тот, кого вы примете.",
-                        "Everybody sees the game in the launcher. Only the one you let in joins."), WIDE);
+                ui.note(Tr.t("В списке игр", "In the games list"), Tr.t("Игру увидят все в списке, рядом будет ваш язык. Войдут только те, кого вы примете.", "Everyone sees your game in the list with your language next to it. Only players you accept can join."), WIDE);
                 break;
             case LIFE:
                 ui.note(Tr.t("Общая жизнь", "Shared life"), Tr.t("Если напарник погибнет, ваша сюжетная миссия провалится.",
                         "If a partner dies, your story mission fails."), WIDE);
                 break;
             case TELEPORT:
-                ui.note(Tr.t("/tp и /tphere", "/tp and /tphere"), Tr.t("Команды чата: /tp переносит к игроку, /tphere зовёт его к себе.",
-                        "Chat commands: /tp goes to a player, /tphere brings one over."), WIDE);
+                ui.note(Tr.t("/tp и /tphere", "/tp and /tphere"), Tr.t("Команды чата: /tp перемещает вас к игроку, /tphere перемещает его к вам.", "Chat commands: /tp teleports you to a player, /tphere teleports them to you."), WIDE);
                 break;
-            case CHEATS: ui.note(Tr.t("Чит-коды", "Cheat codes"), Tr.t("Запрет действует и на вас.", "The ban holds for you too."), WIDE); break;
+            case CHEATS: ui.note(Tr.t("Чит-коды", "Cheat codes"), Tr.t("Запрет действует и на вас.", "This applies to you too."), WIDE); break;
             default: break;
         }
     }

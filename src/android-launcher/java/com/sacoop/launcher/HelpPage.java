@@ -13,11 +13,11 @@ final class HelpPage extends Page {
         ui.corner("back4.jpg");
         ui.title(Tr.t("Помощь", "Help"));
         float y = 66, h = ui.itemHeight(Ui.ITEM), lh = Ui.BODY * 1.45f;
-        String[] items = {Tr.t("Собрать логи", "Collect the logs"), Tr.t("Проверить связь", "Check the network"),
+        String[] items = {Tr.t("Собрать логи", "Collect logs"), Tr.t("Проверить связь", "Check the connection"),
                           Tr.t("Вопросы и ответы", "Questions and answers"), Tr.t("Сообщество", "Community")};
-        String[] notes = {Tr.t("Архив логов в «Загрузках». Его можно сразу отправить в Telegram.", "The logs in one archive in Downloads, ready to send to Telegram."),
-                          Tr.t("Покажет, сможет ли друг войти к вам по коду, и что мешает.", "Shows whether a friend can join you by the code, and what is in the way."),
-                          Tr.t("Ответы с сайта мода.", "Answers from the mod's site."),
+        String[] notes = {Tr.t("Сохраняет архив с логами в «Загрузки». Его можно сразу отправить в Telegram.", "Saves an archive with the logs to Downloads. You can send it to Telegram right away."),
+                          Tr.t("Показывает, сможет ли друг войти к вам по коду и что этому мешает.", "Shows whether a friend can join you by code and what is in the way."),
+                          Tr.t("Открывает сайт мода.", "Opens the mod's website."),
                           Tr.t("Telegram, GitHub и LibertyCity.", "Telegram, GitHub and LibertyCity.")};
         for (int i = 0; i < items.length; ++i) {
             if (ui.item(items[i], 0, y, Ui.ITEM, focus == i)) {
@@ -45,12 +45,12 @@ final class HelpPage extends Page {
                 Uri uri = Logs.save(app, where);
                 boolean saved = where[0] != null;
                 noteColour = saved ? Ui.SELECTED : Ui.ERROR;
-                note = saved ? Tr.t("Готово: архив в ", "Done: the archive is in ") + where[0] + "."
-                             : Tr.t("Логов нет: игра с модом ещё не запускалась.", "No logs: the game has not run with the mod yet.");
+                note = saved ? Tr.f("Готово: архив в %s.", "Done: the archive is in %s.", where[0])
+                             : Tr.t("Логов нет: вы ещё не запускали игру с модом.", "There are no logs: you have not run the game with the mod yet.");
                 if (uri != null) app.post(() -> Logs.share(app, uri));
             } catch (Exception e) {
                 noteColour = Ui.ERROR;
-                note = Tr.t("Архив не сохранился: ", "The archive was not saved: ") + e.getMessage();
+                note = Tr.t("Не удалось сохранить архив: ", "Could not save the archive: ") + e.getMessage();
             }
             busy = false;
             app.redraw();

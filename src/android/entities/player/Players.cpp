@@ -91,6 +91,7 @@ enum class Mode { OnFoot, Driver, Passenger };
 
 struct Copy {
     WireOnFoot st;
+    uint8_t armourFull = 100;  // the most armour seen on it: a full one is 150 after the vigilante missions
     bool hasState = false;
     Mode mode = Mode::OnFoot;
     uint16_t vehNetId = 0;
@@ -1446,8 +1447,10 @@ bool FollowAvatar(Copy& c, void* ped) {
         if (game::anim::Hierarchy(a) == h && game::anim::Delta(a) >= 0.0f) mine = a;
     if (!mine) mine = game::anim::Blend(clump, h, game::anim::Flags(best), 8.0f);
     if (mine) {
-        game::anim::Speed(mine) = game::anim::Speed(best);
-        if (std::fabs(game::anim::Time(mine) - game::anim::Time(best)) > 0.1f) game::anim::SetTime(mine, game::anim::Time(best));
+        float speed = game::anim::Speed(best), off = std::fabs(game::anim::Time(mine) - game::anim::Time(best));
+        game::anim::Speed(mine) = speed;
+        // held by its script, which sets its time itself (the backswing at the pool table): exactly there
+        if (off > (speed < 0.01f ? 0.001f : 0.1f)) game::anim::SetTime(mine, game::anim::Time(best));
     }
     c.avatarAnim = h;
     return true;
@@ -1770,6 +1773,7 @@ void OnFoot(uint8_t from, Reader& r) {
     Copy& c = g_copies[from];
     if (c.hasState && (int32_t)(st.time - c.st.time) < 0) return;  // an older state on the unreliable channel
     c.st = st, c.hasState = true, c.mode = Mode::OnFoot, c.recvMs = NowMs();
+    c.armourFull = std::max(c.armourFull, st.armour);
     SeenOutside(c);
 }
 
@@ -1785,6 +1789,7 @@ void Driver(uint8_t from, Reader& r) {
     if (c.hasState && (int32_t)(vs.time - c.st.time) < 0) return;
     c.st.time = vs.time, c.st.pos = vs.pos, c.st.vel = vs.vel, c.st.health = cm.health, c.st.area = cm.area;
     c.st.armour = cm.armour, c.st.wanted = cm.wanted;  // its tag
+    c.armourFull = std::max(c.armourFull, cm.armour);
     c.st.cam = cm.cam;  // a mod shop's view for a passenger of ours (PassengerShopCamera), its drive-by (DriveByAsOwner)
     c.st.pad = cm.pad, c.st.weapon = cm.weapon;
     c.hasState = true, c.mode = Mode::Driver, c.vehNetId = netId, c.recvMs = NowMs();
@@ -1806,6 +1811,7 @@ void Passenger(uint8_t from, Reader& r) {
     if (c.hasState && (int32_t)(time - c.st.time) < 0) return;
     c.st.time = time, c.st.pos = pos, c.st.vel = {}, c.st.health = cm.health, c.st.area = cm.area;
     c.st.armour = cm.armour, c.st.wanted = cm.wanted;  // its tag
+    c.armourFull = std::max(c.armourFull, cm.armour);
     c.st.pad = cm.pad, c.st.cam = cm.cam, c.st.weapon = cm.weapon;  // its drive-by (DriveByAsOwner)
     c.hasState = true, c.mode = Mode::Passenger, c.vehNetId = netId, c.seat = seat, c.recvMs = NowMs();
     SeenOutside(c);
@@ -2347,9 +2353,10 @@ void Draw() {
         if (!CalcScreenCoors(&at, &screen, &w, &h, false, true) || screen.z <= 0.0f) continue;
         float H = ui::ScreenH();
         // the mark of a voice heard now before the name, as the PC's tag
-        std::string name = net::Net().PeerName(id);
+        std::string name = Cfg().nameTags == Config::TAGS_HEALTH ? "" : net::Net().PeerName(id);  // the bars alone (#219)
         float nameY = screen.y - ui::LineHeight(0.026f);
-        if (speaking && speaking(id)) {  // the microphone, then the name, the two centred together
+        if (name.empty()) {
+        } else if (speaking && speaking(id)) {  // the microphone, then the name, the two centred together
             float x = screen.x - (ui::TextWidth(name, 0.026f) + ui::TalkMarkWidth(0.026f)) * 0.5f;
             x += ui::TalkMark(x, nameY, 0.026f, faded(0xFFFFDC50, alpha));
             ui::Text(x, nameY, name, 0.026f, faded(NameArgb(id), alpha));
@@ -2360,11 +2367,12 @@ void Draw() {
         float bw = H * 0.07f, bh = std::max(2.0f, H * 0.006f), bx = screen.x - bw * 0.5f, by = screen.y + H * 0.004f;
         float barsMid = by + (c.st.armour ? bh + 1 : bh * 0.5f);
         ui::Rect(bx - 1, by - 1, bx + bw + 1, by + bh + 1, faded(0xC0000000, alpha));
-        ui::Rect(bx, by, bx + bw * std::min(1.0f, c.st.health / 100.0f), by + bh, faded(0xFFC8282D, alpha));
+        // of its own full health: the bar stood full until it fell below 100 of 176 (the PC's #219)
+        ui::Rect(bx, by, bx + bw * std::min(1.0f, c.st.health / copyped::FullHealth(id)), by + bh, faded(0xFFC8282D, alpha));
         if (c.st.armour) {
             by += bh + 2;
             ui::Rect(bx - 1, by - 1, bx + bw + 1, by + bh + 1, faded(0xC0000000, alpha));
-            ui::Rect(bx, by, bx + bw * std::min(1.0f, c.st.armour / 100.0f), by + bh, faded(0xFFE1E1E1, alpha));
+            ui::Rect(bx, by, bx + bw * std::min(1.0f, (float)c.st.armour / c.armourFull), by + bh, faded(0xFFE1E1E1, alpha));
         }
         // its weapon right of the bars and its wanted stars left of them, as the PC's: the HUD's own icon of the weapon
         // in its hand (CWidgetPlayerInfo::DrawWeaponIcon of that ped: its "...icon" texture, else the fist; no use of

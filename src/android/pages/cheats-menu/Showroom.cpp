@@ -73,13 +73,6 @@ const char* NameOfModel(int model) {
     return "";
 }
 
-// "5 передач": the Russian count's form
-const char* Gears(int n) {
-    if (English()) return n == 1 ? "gear" : "gears";
-    int t = n % 100, u = n % 10;
-    return (t >= 11 && t <= 14) || u == 0 || u >= 5 ? "передач" : u == 1 ? "передача" : "передачи";
-}
-
 // Its handling as the game has it (mod_HandlingManager +0x14, 0xE0 each, by the byte at CVehicleModelInfo +0x7A:
 // CAutomobile's constructor of this build; tHandlingData: the mass +0x04, the drive +0x74 '4', 'F' or 'R', the gears
 // +0x76, the top speed +0x88 in the game's units of 180 km/h, as cHandlingDataMgr::ConvertDataToGameUnits worked it out
@@ -105,7 +98,7 @@ std::string HandlingLine(int model, int group) {
     // out against a car's engine: the Dodo "up to 47 km/h", 01.12)
     if ((group == CARS || group == BIKES) && top > 1.0f && top < 2000.0f)
         add(Format(TR("до %d км/ч", "up to %d km/h"), (int)std::lround(top)));
-    if ((group == CARS || group == BIKES) && gears > 0 && gears <= 6) add(Format("%d %s", gears, Gears(gears)));
+    if ((group == CARS || group == BIKES) && gears > 0 && gears <= 6) add(Format(TR("Передач: %d", "Gears: %d"), gears));
     return line;
 }
 
@@ -266,9 +259,12 @@ bool DrawShowroom(const std::string& why) {
     if (NowMs() - seenMs > 6000) done = cheats::Spawned::NONE;
     std::string note = why;
     uint32_t noteColour = kBad;
-    if (note.empty() && done == cheats::Spawned::PUT) note = Format(TR("Поставлено: %s", "Put down: %s"), NameOfModel(put)), noteColour = kGo;
-    if (note.empty() && done == cheats::Spawned::INDOORS) note = TR("В помещении транспорт не ставится.", "No vehicle can be put down indoors.");
-    if (note.empty() && done == cheats::Spawned::FAILED) note = Format(TR("Не удалось поставить %s.", "%s could not be put down."), NameOfModel(put));
+    if (note.empty() && done == cheats::Spawned::PUT) note = Format(TR("Поставлено: %s",
+                                                                       "Spawned: %s"), NameOfModel(put)), noteColour = kGo;
+    if (note.empty() && done == cheats::Spawned::INDOORS) note = TR("В помещении поставить транспорт нельзя.",
+                                                                    "You cannot spawn a vehicle indoors.");
+    if (note.empty() && done == cheats::Spawned::FAILED) note = Format(TR("Не удалось поставить %s.",
+                                                                          "Could not spawn %s."), NameOfModel(put));
     if (!note.empty()) ui::Text(W * 0.5f, stripY - 52 * s, note, 0.03f, noteColour, ui::CENTER);
 
     // the black line at the foot: its handling, where it is in the list, "Put down"
@@ -280,7 +276,7 @@ bool DrawShowroom(const std::string& why) {
     bool can = why.empty() && chosen;
     bool down = can && Pressed(bx, by, bw, bh);
     ui::Pill(bx, by, bx + bw, by + bh, !can ? kOff : down ? 0xFF3C9A40 : kGo);
-    ui::Text(bx + bw * 0.5f, by + (bh - ui::LineHeight(0.034f)) * 0.5f, TR("Поставить", "Put down"), 0.034f, 0xFFFFFFFF, ui::CENTER);
+    ui::Text(bx + bw * 0.5f, by + (bh - ui::LineHeight(0.034f)) * 0.5f, TR("Поставить", "Spawn"), 0.034f, 0xFFFFFFFF, ui::CENTER);
     if (can && Tapped(bx, by, bw, bh)) cheats::SpawnVehicle(model, colour), seen = cheats::Spawned::NONE;  // its line again
     return closing;
 }

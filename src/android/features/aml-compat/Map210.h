@@ -23,5 +23,11 @@ extern const Named kNamedSlots[];
 extern const size_t kNamedSlotCount;
 extern const uint32_t kCalls[][2];    // a call (BL, or B to a function): 2.10, 2.11.311
 extern const size_t kCallCount;
+extern const uint32_t kTexts[][3];    // a text of .rodata met once in each: 2.10 start, length, 2.11.311 start
+extern const size_t kTextCount;
+extern const Named kGone[];           // what 2.10 exports and 2.11.311 does not, by name (strcmp's order)
+extern const size_t kGoneCount;
+extern const uint32_t kLost[];        // starts of 2.10's functions with no place here
+extern const size_t kLostCount;
 
 }  // namespace coop::amlcompat::map210

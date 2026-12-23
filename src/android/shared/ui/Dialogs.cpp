@@ -122,28 +122,6 @@ void CloseModal() {
     w::SetCapture(was);
 }
 
-// words into lines that fit that width (split at spaces)
-std::vector<std::string> Wrap(const std::string& text, float width, float size) {
-    std::vector<std::string> lines;
-    std::string line;
-    size_t at = 0;
-    while (at <= text.size()) {
-        size_t sp = text.find(' ', at);
-        std::string word = text.substr(at, sp == std::string::npos ? std::string::npos : sp - at);
-        std::string longer = line.empty() ? word : line + " " + word;
-        if (!line.empty() && TextWidth(longer, size) > width) {
-            lines.push_back(line);
-            line = word;
-        } else {
-            line = longer;
-        }
-        if (sp == std::string::npos) break;
-        at = sp + 1;
-    }
-    if (!line.empty()) lines.push_back(line);
-    return lines;
-}
-
 // a pill with a rim and its word; colour of its rim (its ground darkens it)
 void Button(float x0, float y0, float x1, float y1, const std::string& label, uint32_t rim, bool down) {
     float t = std::max(2.0f, ScreenH() * 0.003f);
@@ -180,8 +158,8 @@ void DrawQuestion() {
     float bw = std::min(SW * 0.5f, 1100.0f * s), x0 = (SW - bw) * 0.5f, x1 = x0 + bw, pad = 24 * s;
     float y0 = chat::kb::Shown() ? SH * 0.06f : SH * 0.3f;
     float title = 0.034f, body = 0.028f;
-    std::vector<std::string> titleLines = Wrap(q.title, bw - pad * 2, title), lines;
-    if (!q.message.empty()) lines = Wrap(q.message, bw - pad * 2, body);
+    std::vector<std::string> titleLines = Lines(q.title, bw - pad * 2, title), lines;
+    if (!q.message.empty()) lines = Lines(q.message, bw - pad * 2, body);
     float btnH = SH * 0.075f;
     float h = pad + titleLines.size() * LineHeight(title) + lines.size() * LineHeight(body) + pad * 0.8f + btnH + pad;
     Rect(x0, y0, x1, y0 + h, 0xE6000000);
@@ -207,7 +185,7 @@ void DrawList() {
     float W = std::min(SW * 0.6f, 1200.0f * s), H = SH * 0.86f, x = (SW - W) * 0.5f, y = (SH - H) * 0.5f;
     float pad = 40 * s, cx = x + pad, cw = W - pad * 2, rowH = 80 * s;
     float cy = w::Panel(x, y, W, H, "");
-    std::vector<std::string> titleLines = Wrap(g_modal.title, cw, 0.036f);
+    std::vector<std::string> titleLines = Lines(g_modal.title, cw, 0.036f);
     cy = y + pad * 0.6f;
     for (const std::string& l : titleLines) Text(cx, cy, l, 0.036f, w::kSaBlue), cy += LineHeight(0.036f);
     cy += 12 * s;
@@ -243,7 +221,7 @@ void DrawNumber() {
     float pad = 36 * s, cx = x + pad, cw = W - pad * 2;
     w::Panel(x, y, W, H, "");
     float cy = y + pad * 0.6f;
-    for (const std::string& l : Wrap(g_modal.title, cw, 0.034f)) Text(cx, cy, l, 0.034f, w::kSaBlue), cy += LineHeight(0.034f);
+    for (const std::string& l : Lines(g_modal.title, cw, 0.034f)) Text(cx, cy, l, 0.034f, w::kSaBlue), cy += LineHeight(0.034f);
     cy += 10 * s;
     // the number as typed, in its box
     float boxH = 90 * s, t = std::max(1.0f, s * 2);

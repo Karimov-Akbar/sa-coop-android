@@ -1,6 +1,7 @@
 #include "pages/skins-menu/SkinsMenu.h"
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,10 +40,10 @@ const char* GroupName(int g) {
     case skins::MEN: return TR("Мужчины", "Men");
     case skins::WOMEN: return TR("Женщины", "Women");
     case skins::GANGS: return TR("Банды", "Gangs");
-    case skins::SERVICE: return TR("Служба", "Service");
+    case skins::SERVICE: return TR("Службы", "Services");
     case PACKS: return TR("Паки", "Packs");
     case OWN:
-    default: return TR("Свои", "Own");
+    default: return TR("Свои", "My own");
     }
 }
 
@@ -66,11 +67,13 @@ std::vector<Row> RowsOf(int g, const std::vector<std::string>& packs, int pack) 
 
 bool IsWorn(const Row& r, int worn, const std::string& wornKey) { return r.key.empty() ? worn == r.model && wornKey.empty() : wornKey == r.key; }
 
-// the coop folder as the player finds it on the phone: from Android/ on
+// the coop folder as the player finds it on the phone: from Android/ on, or the open folder the launcher copies from
 std::string FolderShown(const char* sub) {
     std::string dir = Cfg().dir;
     size_t at = dir.find("Android/");
-    return (at == std::string::npos ? dir : dir.substr(at)) + "/" + sub;
+    if (at != std::string::npos) dir = dir.substr(at);
+    if (at != std::string::npos && Cfg().openFolder) dir.insert(strlen("Android"), "_unprotected");
+    return dir + "/" + sub;
 }
 
 // the worn skin chosen in its tab (and its pack) as the window opens
@@ -166,11 +169,16 @@ void Draw() {
         sel = at, g_tapRow = row, g_tapMs = NowMs();
     }
     if (list.empty() && g_group >= PACKS) {
-        std::string hint = g_group == PACKS ? TR("В этой сборке нет паков скинов.", "This build has no skin packs.")
-                                            : Format(TR("Положите файлы .dff и .txd с одним именем в папку %s.",
-                                                        "Put a .dff and a .txd of one name into %s."),
-                                                     FolderShown("skins").c_str());
-        ui::Text(cx + listW * 0.5f, ly + rowH, hint, 0.03f, kSaMuted, ui::CENTER);
+        std::vector<std::string> hint = {TR("В этой сборке нет паков скинов.", "This build has no skin packs.")};
+        if (g_group != PACKS) {
+            hint = {TR("Положите файлы .dff и .txd с одинаковым именем в папку",
+                       "Put a .dff and a .txd with the same name into the folder"), FolderShown("skins")};
+            if (Cfg().openFolder) hint.push_back(TR("и перезапустите игру.", "and restart the game."));
+        }
+        float size = 0.03f, hy = ly + rowH;
+        for (const auto& line : hint)
+            while (size > 0.018f && ui::TextWidth(line, size) > listW) size -= 0.001f;
+        for (const auto& line : hint) ui::Text(cx + listW * 0.5f, hy, line, size, kSaMuted, ui::CENTER), hy += ui::LineHeight(size);
     }
 
     // the preview: the chosen model standing, turned by a finger across it; a skin of the files is loaded to be shown
@@ -200,13 +208,13 @@ void Draw() {
     if (!note.empty()) ui::Text(cx + cw * 0.5f, footY - rowH * 0.6f, note, 0.03f, kSaRed, ui::CENTER);
     // our mark on the others' radar and our nickname over CJ there: in this colour (the PC's F9 choice)
     static const char* const kColours[] = {"", "red", "green", "blue", "white", "yellow"};
-    static const char* const kRu[] = {"синий (свой)", "красный", "зелёный", "синий", "белый", "жёлтый"};
-    static const char* const kEn[] = {"blue (allies')", "red", "green", "blue", "white", "yellow"};
+    static const char* const kRu[] = {"обычный (синий)", "красный", "зелёный", "синий", "белый", "жёлтый"};
+    static const char* const kEn[] = {"default (blue)", "red", "green", "blue", "white", "yellow"};
     int now = 0;
     for (int i = 0; i < 6; ++i)
         if (Cfg().markColour == kColours[i]) now = i;
     int turn = Selector(cx + cw * 0.5f - cw * 0.25f, markY, cw * 0.5f, rowH * 0.85f,
-                        Format(TR("Цвет метки: %s", "Mark colour: %s"), English() ? kEn[now] : kRu[now]));
+                        Format(TR("Цвет метки: %s", "Marker colour: %s"), TR(kRu[now], kEn[now])));
     if (turn) {
         Cfg().markColour = kColours[(now + turn + 6) % 6];
         Cfg().Save();

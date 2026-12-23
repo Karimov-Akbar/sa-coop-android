@@ -20,7 +20,8 @@ typedef struct {
     char root[400];
     int scripts;     // files of data/script, not taken
     int unreadable;  // the app may not read them, or they are empty, or of 2 GB and more: the game counts in 32 bits
-    int fell;        // a mod the last start did not get through with: its files are left alone
+    int fell;        // the last start did not get through with them: they are left alone
+    unsigned long long sum;  // of the names, sizes and times, in whatever order the folder gives them
 } PlayerFiles;
 
 enum { FILE_GAMES, FILE_PLAYERS, FILE_NONE };  // FILE_NONE: the game is told there is no such file
@@ -92,6 +93,10 @@ static inline void PlayerFilesFolder(PlayerFiles* f, const char* rel, int depth)
         PlayerFile one = {strdup(key), strdup(path)};
         if (!one.key || !one.path) break;
         f->list[f->count++] = one;
+        unsigned long long h = 14695981039346656037ull;  // FNV-1a
+        for (const char* c = key; *c; ++c) h = (h ^ (unsigned char)*c) * 1099511628211ull;
+        h = (h ^ (unsigned long long)st.st_size) * 1099511628211ull;
+        f->sum += (h ^ (unsigned long long)st.st_mtime) * 1099511628211ull;
     }
     closedir(dir);
 }
@@ -101,10 +106,11 @@ static inline int PlayerNameOrder(const void* a, const void* b) { return strcmp(
 static inline void PlayerFilesScan(PlayerFiles* f, const char* root);
 
 // How a mod's first start went, in its ".on": empty, the game has not been started with it yet; MOD_STARTS, it has been;
-// MOD_RAN, and got to its menu or world (Loader.c). MOD_STARTS still there at the next start: the game fell, or the player
-// closed it too soon. The launcher tells the two apart and turns the mod off or lets it try again (GraphicsMods.java);
-// till then it is left out.
-enum { MOD_NEW = 0, MOD_STARTS = 's', MOD_RAN = 'r' };
+// MOD_MENU, it was in its menu for a minute or was left from there: most of data is read with the world only; MOD_RAN, and
+// got to its world (Loader.c). MOD_STARTS still there at the next start: the game fell, or the player closed it too soon.
+// The launcher tells the two apart, and what came after MOD_MENU, and turns the mod off or lets it try again
+// (GraphicsMods.java); till then one of MOD_STARTS is left out.
+enum { MOD_NEW = 0, MOD_STARTS = 's', MOD_MENU = 'm', MOD_RAN = 'r' };
 
 // `root`: the mod's folder with '/' at its end
 static inline int PlayerModStart(const char* root) {
@@ -122,6 +128,28 @@ static inline void PlayerModTell(const char* root, int start) {
     FILE* f = fopen(path, "r+b");  // not "w": a mod turned off while the game runs stays off
     if (!f) return;
     fputc(start, f);
+    fclose(f);
+}
+
+// The same of the folder itself, `mark` in place of a mod's folder. The player puts files there at any time, so its ".on"
+// holds the sum of those it was made for: another set of them is a new mod.
+static inline int PlayerFolderStart(const char* mark, unsigned long long sum) {
+    char path[700];
+    unsigned long long of = 0;
+    snprintf(path, sizeof path, "%s.on", mark);
+    FILE* f = fopen(path, "rb");
+    int c = f ? fgetc(f) : EOF;
+    int same = c != EOF && fscanf(f, "%llx", &of) == 1 && of == sum;
+    if (f) fclose(f);
+    return same ? c : MOD_NEW;
+}
+
+static inline void PlayerFolderTry(const char* mark, unsigned long long sum) {
+    char path[700];
+    snprintf(path, sizeof path, "%s.on", mark);
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "%c%llx", MOD_STARTS, sum);
     fclose(f);
 }
 

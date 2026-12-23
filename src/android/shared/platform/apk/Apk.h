@@ -28,7 +28,9 @@ bool ReadAt(const Entry& e, uint64_t at, void* to, size_t n);
 // The game's file `name` ("audio/sfx/script.osw") comes from the player's folder, not from the APK (the loader's answer,
 // src/android-loader player-files; false with a loader that knows no such folder).
 bool PlayerHas(const char* name);
-// The game has got to its menu or world: the loader's mark of a first start with a graphics mod goes
-void PlayerRan();
+// This start is the first with some of the player's game files (a new graphics mod, new files in the folder)
+bool PlayerTries();
+// The game has got to its world, or only to its menu: the loader's marks of a first start with such files say so
+void PlayerGot(bool world);
 
 }  // namespace coop::apk

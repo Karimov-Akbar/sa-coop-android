@@ -33,6 +33,18 @@ bool InitScripts();  // also follows CRunningScript::Process for CurrentScript
 // the CRunningScript whose commands run now (CRunningScript::Process), null outside the scripts: its name at 0x10, its
 // command at 0x20
 void* CurrentScript();
+// A thread of ours that runs outside the game's lists (features/cleo), for the time of its frame: CurrentScript gives it,
+// and nothing may end it by the game's own TERMINATE_THIS_SCRIPT, which takes a thread out of those lists: they would be
+// empty after it, and every script of the game gone
+class OutsideScript {
+public:
+    explicit OutsideScript(void* script);
+    ~OutsideScript();
+
+private:
+    void *m_current, *m_outside;
+};
+bool IsOutside(const void* script);
 // a thread not processed this frame while this says so (host-world: our own story's threads under the host's values)
 extern bool (*holdThread)(void* script);
 bool OwnCommandRunning();  // a command of ours (Cmd::Run) runs now: what it makes is the mod's, not a script's

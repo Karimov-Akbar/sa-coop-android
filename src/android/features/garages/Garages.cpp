@@ -1,4 +1,5 @@
 #include "features/garages/Garages.h"
+#include "features/garages/GarageNames.h"
 
 #include <algorithm>
 #include <array>
@@ -64,6 +65,18 @@ bool IsHideout(uint8_t t) { return (t >= 16 && t <= 18) || (t >= 24 && t <= 32) 
 bool ScriptDoor(uint8_t t) { return t == 1 || t == 14 || t == 15 || (t >= 19 && t <= 21) || t == 23; }
 bool DoorShared(uint8_t t) { return (t >= 2 && t <= 5) || (t >= 36 && t <= 38) || ScriptDoor(t); }  // + bomb shops, sprays, mod shops
 std::string NameOf(const uint8_t* g) { return std::string((const char*)g + kName, strnlen((const char*)g + kName, 8)); }
+
+// The host's number of a garage of ours and back, by its name and its place among those of the same name ("sprlae" is
+// two): GarageNames.h; -1: the other game has none such
+std::vector<std::string> g_hostNames;  // of its save, none known: the numbers are the same
+std::vector<std::string> OwnNames() {
+    static auto* count = (const int32_t*)game::Addr("_ZN8CGarages10NumGaragesE");
+    std::vector<std::string> names;
+    for (int i = 0, n = count ? std::clamp(*count, 0, kMaxGarages) : 0; i < n; ++i) names.push_back(NameOf(g_garages + i * kGarageSize));
+    return names;
+}
+int HostGarage(int own) { return g_hostNames.empty() ? own : SameGarage(OwnNames(), own, g_hostNames); }
+int OwnGarage(int host) { return g_hostNames.empty() ? host : SameGarage(g_hostNames, host, OwnNames()); }
 
 CVector PosOf(void* e) {
     auto* m = Field<uint8_t*>(e, kMatrix);
@@ -184,11 +197,13 @@ void HookUpdate(void* garage, int id) {
     d.mirroring = theirs;
     uint8_t v = theirs ? DOOR_NONE : (state == STATE_OPEN || state == STATE_OPENING || state == STATE_OPEN_WAITING) ? DOOR_OPEN : DOOR_SHUT;
     if (on && v != d.sent) {
+        d.sent = v;
+        int host = HostGarage(id);
+        if (host < 0) return;
         Writer w(proto::G_GARAGE_DOOR);
-        w.U8((uint8_t)id);
+        w.U8((uint8_t)host);
         w.U8(v);
         s.Send(proto::CH_RELIABLE, w);
-        d.sent = v;
     }
 }
 
@@ -231,8 +246,9 @@ void OutOfShutGarage() {
 }
 
 void HandleDoor(uint8_t from, Reader& r) {
-    uint8_t id = r.U8(), v = r.U8();
-    if (!r.Ok() || from == net::Net().MyId() || from >= proto::kMaxPlayers || id >= kMaxGarages || v > DOOR_NONE) return;
+    int id = OwnGarage(r.U8());
+    uint8_t v = r.U8();
+    if (!r.Ok() || from == net::Net().MyId() || from >= proto::kMaxPlayers || id < 0 || id >= kMaxGarages || v > DOOR_NONE) return;
     g_doors[id].their[from] = v;
 }
 
@@ -255,7 +271,7 @@ bool Partner() {
     return s.Online() && !s.IsHost() && FindPlayerPed(-1);
 }
 uint8_t* StoreOf(const uint8_t* g) { return g_stores + (size_t)std::clamp(SafeHouseIndex(TypeOf(g)), 0, kHouses - 1) * 0x100; }
-uint8_t IndexOf(const uint8_t* g) { return (uint8_t)((g - g_garages) / kGarageSize); }
+uint8_t IndexOf(const uint8_t* g) { return (uint8_t)HostGarage((int)((g - g_garages) / kGarageSize)); }  // 0xFF: the host has none such
 uint8_t* GarageAt(int i) {
     int n = g_numGarages ? std::min(*g_numGarages, kMaxGarages) : 0;
     return i >= 0 && i < n ? g_garages + i * kGarageSize : nullptr;
@@ -550,7 +566,7 @@ void HandleGarage(uint8_t from, Reader& r) {
         if (r.Ok() && from == s.HostId() && !s.IsHost() && index < kHouses && n <= 4) g_hostCount[index] = (int8_t)n;
         return;
     }
-    uint8_t* g = GarageAt(index);
+    uint8_t* g = GarageAt(OwnGarage(index));
     if (!r.Ok() || from == s.MyId() || !g || !IsHideout(TypeOf(g)) || !FindPlayerPed(-1)) return;
     if (op == GARAGE_STORE && s.IsHost()) {
         uint8_t n = r.U8(), *store = StoreOf(g);
@@ -586,7 +602,8 @@ void HandleGarage(uint8_t from, Reader& r) {
             game::Cmd(0x00A6).I(h).Run();  // DELETE_CAR: the vehicles' sync tells the host's game it is gone
             ++gone;
         }
-        if (full) chat::Add(TR("Гараж хоста полон: машина осталась снаружи.", "The host's garage is full: the car stays outside."), 0xFFC8C8C8);
+        if (full) chat::Add(TR("Гараж хоста заполнен. Машина осталась снаружи.",
+                               "The host's garage is full. The vehicle stays outside."), 0xFFC8C8C8);
         LOGI("Garage %s: the host keeps %d car(s) of ours now%s", NameOf(g).c_str(), gone, full ? ", no room for more" : "");
     } else if (op == GARAGE_BRING_OUT && s.IsHost()) {  // every car kept here goes to its game, ours too: out of our store
         uint8_t* store = StoreOf(g);
@@ -702,6 +719,24 @@ void Update() {
         else ++it;
 }
 
+void TakeHostNames(std::vector<std::string> names) {
+    if (names == g_hostNames || !g_garages) return;
+    uint8_t their[256][proto::kMaxPlayers];  // the doors' words that came before the names, by the host's numbers
+    memset(their, DOOR_NONE, sizeof their);
+    for (int i = 0; i < kMaxGarages; ++i)
+        if (int h = HostGarage(i); h >= 0) std::copy(std::begin(g_doors[i].their), std::end(g_doors[i].their), their[h]);
+    g_hostNames = std::move(names);
+    int moved = 0;
+    for (int i = 0; i < kMaxGarages; ++i) {
+        int h = HostGarage(i);
+        moved += h != i;
+        if (h >= 0) std::copy(std::begin(their[h]), std::end(their[h]), g_doors[i].their);
+        else std::fill(std::begin(g_doors[i].their), std::end(g_doors[i].their), DOOR_NONE);
+        g_doors[i].sent = 0xFF;
+    }
+    if (moved) LOGI("The host has %zu garages: %d of ours go by another number there", g_hostNames.size(), moved);
+}
+
 void OnPeerJoin() {
     for (Door& d : g_doors) d.sent = 0xFF;
     g_sentCount.fill(-1);  // the stores' counts go to it again
@@ -731,6 +766,7 @@ void Clear() {
     g_askedMs.clear();
     g_sentCount.fill(-1);
     g_hostCount.fill(-1);
+    g_hostNames.clear();
 }
 
 }  // namespace coop::garages

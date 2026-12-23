@@ -344,8 +344,8 @@ void Passenger(void* veh) {
         g_toldUser = false;
     } else if (!g_toldUser) {  // the phone has no tracks of its own: the radio goes off
         g_toldUser = true;
-        chat::Add(TR("Водитель слушает свою музыку. Своей музыки у вас нет, и радио выключено.",
-                     "The driver listens to their own music. You have none of your own, so the radio is off."),
+        chat::Add(TR("Водитель слушает свою музыку. У вас своей музыки нет, поэтому радио выключено.",
+                     "The driver is listening to their own music. You have none, so the radio is off."),
                   0xFFC8C8C8);
     }
     int8_t want = s.station == RADIO_USER ? RADIO_OFF : s.station;
@@ -486,7 +486,7 @@ void HookRetune(void* radio) {
     if (!g_remoteDriver) return o_retune(radio);
     if ((Field<int32_t>(radio, kListedUp) || Field<int32_t>(radio, kListedDown)) && !g_toldButtons) {
         g_toldButtons = true;
-        chat::Add(TR("Радио переключает водитель.", "The driver changes the radio station."), 0xFFC8C8C8);
+        chat::Add(TR("Радио переключает только водитель.", "Only the driver can change the station."), 0xFFC8C8C8);
     }
     Field<int32_t>(radio, kListedUp) = Field<int32_t>(radio, kListedDown) = 0;
     Field<int32_t>(radio, kScriptRequest) = Field<int32_t>(radio, kMenuRequest) = -1;

@@ -6,6 +6,7 @@ Android/data/<package>/mods (docs/ARCHITECTURE.md).
     python -I tools/android_patch.py GAME.apk OUT.apk --key KEY.json --aml libAML.so [--loader libSACOOP_loader.so]
         [--mod build/release/bin/libcoop.so] [--skinpacks "E:/GTA COOP/package/coop/skinpacks"]
         [--voices "E:/GTA COOP Tests/android/voices-mp3"] [--animpacks "E:/GTA COOP/package/coop/packs"]
+        [--jpatch "E:/GTA COOP Tests/android/jpatch"]
 
 What changes in the player's APK:
   * lib/arm64-v8a/libGame.so: its dependency "libVendor_mpg123.so" becomes "libSACOOP_loader.so" (19 bytes, the same
@@ -15,6 +16,9 @@ What changes in the player's APK:
     and assets/coop/licenses/ the licenses of the ZeroTier core it carries
   * with --skygfx, lib/arm64-v8a/libSkyGFXMobile64.so (SkyGFX Mobile beta 0.4, made for 2.10): the loader puts it into
     AML's mods while [skygfx] enabled is not 0, and the mod fits it to this game in part (features/skygfx).
+  * with --jpatch FOLDER, lib/arm64-v8a/libJPatch64.so (JPatch 1.11 by RusJJ for 2.10, its file as it is, in the APK by
+    its author's leave) and its LICENSE in assets/coop/licenses: the loader puts it into AML's mods while [jpatch] enabled
+    is not 0 and the player has no copy of his own, and the mod fits it to this game in part (features/aml-compat).
   * with --ports, the other authors' AML mods fitted to this game (third_party/mods, tools/build.py: libSAUtils64.so,
     libGPS64.so, libMoreSettings64.so) in lib/arm64-v8a and their licences in assets/coop/licenses: the loader puts
     one into AML's mods only in place of the player's own copy of that mod made for 2.10 (theirs becomes *.2.10.bak).
@@ -41,6 +45,7 @@ What changes in the player's APK:
     a frame in that native method when no frame was drawn (app/patches IdleWait.cpp; 07.12).
   * AndroidManifest.xml: android.permission.RECORD_AUDIO for the voice chat's microphone (the game asks for none), a copy
     of one of its own uses-permission elements with the new name (add_permission); the mod asks the player at its first use.
+    With --launcher MANAGE_EXTERNAL_STORAGE too, for the open folder of mods (OpenFolder.java; off till the player allows it).
   * with --slim FOLDER (12.12): no game data (assets/audio, texdb, anim) and no mod packs in the APK, they go to
     FOLDER as archives with data.list (Bundles), for the launcher to download;
   * with --launcher (tools/build_launcher.py's build/launcher, 12.12), SA:COOP's launcher: its dex as the next
@@ -78,6 +83,8 @@ PORTS = {"libSAUtils64.so": ("third_party/mods/sautils/LICENSE", "SAUtils 1.6 by
          "libGPS64.so": ("third_party/mods/gps/LICENSE", "GTA:SA GPS 1.4.2 by DK22Pac, JuniorDjjr, juicermv and RusJJ",
                          "zlib; this is an altered version"),
          "libMoreSettings64.so": ("third_party/mods/moresettings/LICENSE", "MoreSettings 1.6 by RusJJ", "MIT")}
+# the one version of JPatch whose places were gone through (docs/ARCHITECTURE.md)
+JPATCH, JPATCH_SHA256 = "libJPatch64.so", "73790a98e8f665ae9b2b8ef21bf8ff2b9831eae06832147653605322e6ce430e"
 assert len(OLD_NEEDED) == len(NEW_NEEDED)
 
 
@@ -892,6 +899,7 @@ def main():
     ap.add_argument("--key", required=True, help="the signing key (JSON), made when missing: keep it")
     ap.add_argument("--mod", help="libcoop.so to put into the APK")
     ap.add_argument("--skygfx", help="libSkyGFXMobile64.so to put into the APK")
+    ap.add_argument("--jpatch", help="the folder with libJPatch64.so 1.11 and its LICENSE to put into the APK")
     ap.add_argument("--ports", help="the folder of the AML mods fitted to 2.11.311 (tools/build.py's build/release/bin)")
     ap.add_argument("--skinpacks", help="the PC mod's package/coop/skinpacks to store in the APK")
     ap.add_argument("--voices", help="the skin voices made by tools/voices_mp3.py to store in the APK")
@@ -944,7 +952,7 @@ def main():
             if n.startswith("META-INF/") and (n.endswith((".SF", ".RSA", ".DSA", ".EC")) or n == "META-INF/MANIFEST.MF"):
                 continue  # the old signature
             if n in ("assets/PDALIFE.bin", "assets/PDALIFE.conf", LIB + NEW_NEEDED.decode(), LIB + "libAML.so",
-                     LIB + "libcoop.so", LIB + "libSkyGFXMobile64.so") or n.startswith((SKINPACKS, VOICES, ANIMPACKS, LAUNCHER_ASSETS)) \
+                     LIB + "libcoop.so", LIB + "libSkyGFXMobile64.so", LIB + JPATCH) or n.startswith((SKINPACKS, VOICES, ANIMPACKS, LAUNCHER_ASSETS)) \
                     or n in {LIB + name for name in PORTS}:
                 continue
             if slim and any(n.startswith(p) for p in SLIM):
@@ -962,7 +970,11 @@ def main():
                 out.add(n, patch_game(src.read(info)))
             elif n == "AndroidManifest.xml":
                 manifest = add_permission(src.read(info), "android.permission.RECORD_AUDIO")
-                out.add(n, add_join_link(add_net_service(add_launcher(manifest))) if args.launcher else manifest)
+                if args.launcher:
+                    # the open folder of mods (OpenFolder.java): a right the player gives in the phone's settings or not
+                    manifest = add_permission(manifest, "android.permission.MANAGE_EXTERNAL_STORAGE")
+                    manifest = add_join_link(add_net_service(add_launcher(manifest)))
+                out.add(n, manifest)
             elif fixed:
                 out.add(n, fixed)
             elif n in icons:
@@ -999,11 +1011,21 @@ def main():
             + (zt / "LICENSE-MPL.txt").read_bytes())
         out.add(LICENSES + "prometheus-cpp-lite.txt", (zt / "ext" / "prometheus-cpp-lite-1.0" / "LICENSE").read_bytes())
         out.add(LICENSES + "nlohmann-json.txt", (zt / "ext" / "nlohmann" / "LICENSE.MIT").read_bytes())
+        out.add(LICENSES + "CLEO.txt", (ROOT / "third_party" / "cleo" / "LICENSES.txt").read_bytes())
     if args.skygfx:
         sky = Path(args.skygfx).read_bytes()
         if sky[:4] != b"ELF" or b"GetModInfo" not in sky:
             sys.exit(f"not an AML mod: {args.skygfx}")
         out.add(LIB + "libSkyGFXMobile64.so", sky)
+    if args.jpatch:
+        data = (Path(args.jpatch) / JPATCH).read_bytes()
+        if hashlib.sha256(data).hexdigest() != JPATCH_SHA256:
+            sys.exit(f"not JPatch 1.11: {args.jpatch}/{JPATCH}")
+        out.add(LIB + JPATCH, data)
+        out.add(LICENSES + "JPatch.txt", (
+            "libJPatch64.so is JPatch 1.11 by RusJJ (https://github.com/AndroidModLoader/JPatch), unchanged. It is in this APK "
+            "by its author's leave, and his licence below holds for it.\n\n").encode("utf-8")
+            + (Path(args.jpatch) / "LICENSE").read_bytes())
     if args.ports:
         for name, (licence, what, kind) in PORTS.items():
             data = (Path(args.ports) / name).read_bytes()

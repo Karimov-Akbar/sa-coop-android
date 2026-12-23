@@ -36,7 +36,7 @@ LINK = ["-shared", "-Wl,--gc-sections", "-Wl,--build-id=sha1", "-Wl,-z,max-page-
 # src/common (NatTraversal's HTTP is the mod's JNI, shared/platform/http), and ENet with its POSIX socket layer
 COMMON = ["src/common/lib/log/Log.cpp", "src/common/lib/util/Util.cpp", "src/common/lib/ini/Ini.cpp",
           "src/common/api/net/Net.cpp", "src/common/api/net/Kex.cpp", "src/common/lib/crypto/Crypto.cpp", "src/common/api/nat-traversal/NatTraversal.cpp",
-          "src/common/api/lobby/Lobby.cpp", "src/common/lib/save/SaveTitle.cpp",
+          "src/common/api/lobby/Lobby.cpp", "src/common/lib/save/SaveTitle.cpp", "src/common/lib/i18n/I18n.cpp",
           "src/common/api/nat-traversal/JoinWay.cpp", "src/common/api/nat-traversal/PacketShapes.cpp",
           "src/common/api/nat-traversal/TcpWay.cpp", "src/common/api/nat-traversal/TracePath.cpp",
           "src/common/api/nat-traversal/ZtLink.cpp", "src/common/api/nat-traversal/ZtWay.cpp"]

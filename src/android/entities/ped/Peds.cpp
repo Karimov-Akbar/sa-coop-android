@@ -109,7 +109,9 @@ struct NetPed {
     // the car its enter task walks it to, since when; its leave task's time; its body moved after its owner's (the PC's)
     uint16_t enterVeh = 0;
     uint64_t enterTaskMs = 0, leaveTaskMs = 0, corpseMs = 0;
-    bool hanging = false;  // in the air in its game (a rope, a fall): held there, not dropped and put back up
+    bool hanging = false;  // in the air in its game (a fall): held there, not dropped and put back up
+    int ropeHandle = -1;   // the copy (its script handle) that went down a SWAT rope of its own, until both are down
+    float ropeTop = 0.0f;  // the height that rope hangs from
     // our player's last hit on the copy (its loot falls here if it dies of it), our car's last knock of it (the PC's)
     uint64_t lastHitMs = 0, lastRamMs = 0;
     uint8_t hitWeapon = 0, hitPiece = 0, hitDir = 0;
@@ -529,6 +531,20 @@ void* TaskOf(void* ped, int type) {
     void* intel = Field<void*>(ped, kIntelligence);  // its tasks at +8
     return intel && FindActiveTask ? FindActiveTask((uint8_t*)intel + 8, type) : nullptr;
 }
+// A SWAT officer's rope (CTaskComplexUseSwatRope, 2.11.311: 0x30 bytes, its rope's id +0x18, how far down it he is
+// +0x1C of 1; ControlSubTask 0x659E80, Clone 0x65AAD8), the PC's
+constexpr int TASK_USE_SWAT_ROPE = 108, kRopeTaskSize = 0x30, kRopeTaskAlong = 0x1C;
+constexpr float kRopeLength = 20.0f;  // the game's SWAT rope (CRopes::RegisterRope, type 8)
+constexpr float kRopeFall = 4.0f;     // this near the ground a copy off its rope falls by itself (its task lets go at 3 m)
+// "abseil": the pose on that rope, which nothing but its task plays
+uint32_t AbseilKey() {
+    static auto upperKey = game::Fn<uint32_t (*)(const char*)>("_ZN7CKeyGen15GetUppercaseKeyEPKc");
+    static const uint32_t key = upperKey ? upperKey("abseil") : 0;
+    return key;
+}
+bool OnRope(const WirePedState& st) {
+    return !(st.flags & (WirePedState::F_DEAD | WirePedState::F_IN_VEHICLE)) && st.animBlockKey && st.animKey == AbseilKey();
+}
 // A player getting in at the wheel of this car here, ours or another's copy (the PC's PlayerGettingIn): the car its enter
 // task goes to (CTaskComplexEnterCar and CTaskComplexEnterCarAsDriverTimed keep it at +0x18 in this build); the car's own
 // count (CVehicle::m_nNumGettingIn 0x5E9, CTaskComplexEnterCar::SetVehicleFlags) starts only at the door.
@@ -568,6 +584,12 @@ float EaseHeading(float from, float to) { return from + std::remainder(to - from
 // the seat a passenger's door leads to (the PC's SeatOfTargetDoor), and that seat when the car has it, else any (-1)
 int SeatOfTargetDoor(int door) { return door == 11 ? 1 : door == 9 ? 2 : 0; }
 int SeatOrAny(void* car, int seat) { return car && seat >= 0 && seat < std::min<int>(Field<uint8_t>(car, kCarMaxPassengers), 8) ? seat : -1; }
+
+// an IFP block a script's animation of one in a car comes from: any but ped.ifp (the seat's own poses, the doors)
+bool SeatedAction(int block) {
+    const char* name = block >= 0 ? anim::BlockName(block) : nullptr;
+    return name && strcasecmp(name, "ped") != 0;
+}
 
 // Its owner's action animation on it (the PC's ApplyMirror; the phone showed none of them till 25.11.2026: the people of
 // the host's scenes stood idle through them): a full-body one (a script's pose, a dance, a fight stance) or a partial one
@@ -660,6 +682,42 @@ void WalkAs(NetPed& np, void* ped) {
     LOGD("Copy %04X walks with set %d", np.id, group);
 }
 
+// Its owner is on a SWAT rope: the copy goes down one of its own by the game's task, at its owner's height (the PC's
+// GoDownRope). The task puts the man on the rope every frame, so what it is given is the place along it. False: no rope
+// here (all 8 in use), no ground under it in memory (the task lets go at once), or its task has ended high up.
+bool GoDownRope(NetPed& np, void* ped, const CVector& target) {
+    static auto groundZ = game::Fn<float (*)(float, float, float, bool*, void**)>("_ZN6CWorld21FindGroundZFor3DCoordEfffPbPP7CEntity");
+    static auto registerRope = game::Fn<bool (*)(uint64_t, uint32_t, CVector, bool, uint8_t, bool, void*, int)>(
+        "_ZN6CRopes12RegisterRopeEyj7CVectorbhbP9CPhysicali");
+    static auto taskNew = game::Fn<void* (*)(size_t)>("_ZN5CTasknwEm");
+    static auto ropeTask = game::Fn<void (*)(void*, int)>("_ZN23CTaskComplexUseSwatRopeC2Ei");
+    static auto setTask = game::Fn<void (*)(void*, void*, int, bool)>("_ZN12CTaskManager7SetTaskEP5CTaskib");
+    void* intel = Field<void*>(ped, kIntelligence);
+    if (!groundZ || !registerRope || !taskNew || !ropeTask || !setTask || !intel) return false;
+    void* task = TaskOf(ped, TASK_USE_SWAT_ROPE);
+    if (!task) {
+        bool found = false;
+        float high = target.z - groundZ(target.x, target.y, target.z, &found, nullptr);
+        if (np.ropeHandle == np.handle) return found && high < kRopeFall;  // let go, as there: it falls the rest
+        if (!found || high < 3.0f) return false;
+    }
+    np.ropeTop = std::clamp(np.ropeTop, target.z, target.z + kRopeLength);
+    // the rope's id is the person's net id (the game's own are 100-355 and helicopters' addresses); every frame holds its top
+    if (!registerRope(np.id, 8, CVector{target.x, target.y, np.ropeTop}, true, 0, false, nullptr, 4000)) return false;
+    if (task) {
+        Field<float>(task, kRopeTaskAlong) = std::min(0.999f, (np.ropeTop - target.z) / kRopeLength);
+        return true;
+    }
+    if (!(task = taskNew(kRopeTaskSize))) return false;
+    Cmd(0x0792).I(np.handle).Run();  // CLEAR_CHAR_TASKS_IMMEDIATELY: a fall it began
+    ropeTask(task, np.id);
+    setTask((uint8_t*)intel + 8, task, 3, false);  // TASK_PRIMARY_PRIMARY
+    np.ropeHandle = np.handle;
+    np.hanging = false;
+    LOGI("Copy %04X goes down a rope from %.1f", np.id, np.ropeTop);
+    return true;
+}
+
 void ApplyMirror(NetPed& np) {
     // a body the game took away (its dead are cleared in time): made again, it stood up and died once more (the PC's)
     if (np.handle < 0 && np.corpseMs) return;
@@ -685,6 +743,12 @@ void ApplyMirror(NetPed& np) {
     } else if (!wave && np.blip) {
         Cmd(0x0164).I(np.blip).Run();  // REMOVE_BLIP
         np.blip = 0;
+    }
+    // Off its rope there: down, shot, called away. Before anything else is given to it: while the rope's task runs, the
+    // game takes no other, its death among them.
+    if (np.ropeHandle >= 0 && np.ropeHandle == np.handle && !OnRope(st)) {
+        if (TaskOf(ped, TASK_USE_SWAT_ROPE)) Cmd(0x0792).I(np.handle).Run();  // CLEAR_CHAR_TASKS_IMMEDIATELY
+        if ((Field<uint8_t>(ped, 0x584) & 1) && st.pos.z - PosOf(ped).z < 1.0f) np.ropeHandle = -1;  // bIsStanding: both are down
     }
     bool deadHere = Field<float>(ped, kHealth) <= 0.0f;
     if (st.flags & WirePedState::F_DEAD) {
@@ -749,7 +813,8 @@ void ApplyMirror(NetPed& np) {
     static auto* cutscene = (const uint8_t*)game::Addr("_ZN12CCutsceneMgr10ms_runningE");
     if (cutscene && *cutscene) return;
     const Vec3& p = st.pos;
-    if ((st.flags & WirePedState::F_IN_VEHICLE) || InCar(ped)) np.animBlock = np.baseBlock = -1, np.animFull = false;  // seated: the car's
+    if (((st.flags & WirePedState::F_IN_VEHICLE) || InCar(ped)) && (np.baseBlock >= 0 || !SeatedAction(np.animBlock)))
+        np.animBlock = np.baseBlock = -1, np.animFull = false;  // seated: the car's, but a script's laid over it
     Crouch(np, ped);
     WalkAs(np, ped);
     uint64_t now = NowMs();
@@ -766,6 +831,15 @@ void ApplyMirror(NetPed& np) {
         void* seatNow = st.seat < 0 ? Field<void*>(car, kCarDriver) : Field<void*>(car, kCarPassengers + std::min<int>(st.seat, 7) * 8);
         if (seatNow == ped) {
             if (np.leaveTaskMs) return;  // getting out: the leave task ends a drive-by by itself
+            // its owner's script animation over the seat's (the talk in the car of "Los Desperados": all four sat still
+            // through it, 23.12); one over, its end fades it out
+            if ((st.animFlags & anim::F_PARTIAL) && st.animBlockKey && SeatedAction(anim::BlockByKey(st.animBlockKey))) {
+                ApplyAction(np, ped, std::min(0.5f, (float)(now - np.recvMs) / 1000.0f));
+            } else if (np.animBlock >= 0) {
+                if (void* clump = ClumpOf(ped))
+                    if (void* a = Playing(clump, np.animBlock, np.animKey)) anim::FadeOut(a);
+                np.animBlock = -1, np.animKey = 0;
+            }
             return DriveBy(np, ped);
         }
         if (now - np.warpMs < 1000) return;
@@ -830,13 +904,18 @@ void ApplyMirror(NetPed& np) {
         PlaceAt(ped, cur.x + (target.x - cur.x) * part, cur.y + (target.y - cur.y) * part);
     };
     auto face = [&] { Field<float>(ped, kRotation) = Field<float>(ped, kAimRotation) = EaseHeading(Field<float>(ped, kRotation), st.heading); };
-    // in the air in its game (a SWAT officer on its helicopter's rope, a fall): gravity pulled it down here and the 4 m
-    // rule below put it back up, again and again. It hangs where its owner is until that one lands (the PC's)
+    if (!onCar && OnRope(st) && GoDownRope(np, ped, target)) {
+        face();
+        np.taskMode = 0;
+        return;
+    }
+    // in the air in its game (a fall): gravity pulled it down here and the 4 m rule below put it back up, again and
+    // again. It hangs where its owner is until that one lands (the PC's). Off its rope it falls the last metres itself.
     static auto groundZ = game::Fn<float (*)(float, float, float, bool*, void**)>("_ZN6CWorld21FindGroundZFor3DCoordEfffPbPP7CEntity");
     if (!onCar && groundZ && (dz > 1.0f || np.hanging)) {
         bool found = false;
         float ground = groundZ(target.x, target.y, target.z, &found, nullptr);
-        np.hanging = found && target.z - ground > 2.5f;
+        np.hanging = found && target.z - ground > (np.ropeHandle >= 0 && np.ropeHandle == np.handle ? kRopeFall : 2.5f);
         if (np.hanging) {
             PlaceAt(ped, target.x, target.y, &target.z);
             Field<CVector>(ped, kMoveSpeed) = CVector{};
@@ -969,8 +1048,18 @@ void CaptureAim(void* ped, NetPed* np, WirePedState& s, bool inCar = false) {
 void CaptureAnim(void* ped, WirePedState& s) {
     void* clump = ClumpOf(ped);
     if (!clump || Doing(ped, 700) || Doing(ped, 701) || Doing(ped, 704)) return;
-    int motion = Field<int32_t>(ped, kWalkGroup);
+    // on a SWAT rope as long as its task runs, whatever plays: the first hit takes "abseil" off the man for the rest of
+    // the way, and his copy would have let go of its rope up there (the PC's 22.12)
+    static auto blockIndex = game::Fn<int (*)(const char*)>("_ZN12CAnimManager22GetAnimationBlockIndexEPKc");
+    if (blockIndex && Doing(ped, TASK_USE_SWAT_ROPE)) {
+        s.animBlockKey = anim::BlockKeyOf(blockIndex("ped"));
+        s.animKey = AbseilKey();
+        s.animFlags = anim::F_PARTIAL | anim::F_AUTO_REMOVE;
+        return;
+    }
+    int motion = Field<int32_t>(ped, kWalkGroup), block = -1;
     bool still = Field<int32_t>(ped, kMoveState) <= 1;  // PEDMOVE_STILL
+    bool seated = InCar(ped);  // only a script's: blended by name (no group), partial, of an IFP of its own
     void* best = nullptr;
     bool bestPartial = false;
     for (void* a = anim::First(clump); a; a = anim::Next(a)) {
@@ -978,10 +1067,10 @@ void CaptureAnim(void* ped, WirePedState& s) {
         if (anim::Flags(a) & anim::F_INDESTRUCTIBLE) continue;  // the face's own (talk, gum), not an action
         bool partial = (anim::Flags(a) & anim::F_PARTIAL) != 0;
         if (!partial && !still) continue;
+        if (seated && (!partial || anim::Group(a) >= 0 || !anim::Locate(anim::Hierarchy(a), block) || !SeatedAction(block))) continue;
         if (!best || partial > bestPartial || (partial == bestPartial && anim::Amount(a) > anim::Amount(best)))
             best = a, bestPartial = partial;
     }
-    int block = -1;
     if (!best || !anim::Locate(anim::Hierarchy(best), block)) return;
     s.animBlockKey = anim::BlockKeyOf(block);
     s.animKey = anim::NameKey(anim::Hierarchy(best));
@@ -1020,6 +1109,7 @@ WirePedState Capture(void* ped, NetPed* np = nullptr) {
                 if (Field<void*>(car, kCarPassengers + i * 8) == ped) s.seat = (int8_t)i;
             if (TaskOf(ped, 704)) s.flags |= WirePedState::F_LEAVING;  // TASK_COMPLEX_LEAVE_CAR: its copy gets out by its own
             CaptureAim(ped, np, s, true);  // a drive-by
+            if (!(s.flags & WirePedState::F_AIMING)) CaptureAnim(ped, s);
         }
         return s;
     }
@@ -1090,6 +1180,7 @@ void HandleCreate(uint8_t from, Reader& r) {
     }
     NetPed& np = g_byId[id];
     np.id = id, np.owner = from, np.model = model, np.type = type, np.st = st, np.recvMs = NowMs(), np.special = special;
+    np.ropeTop = st.pos.z;  // a SWAT officer is made at the top of its rope
 }
 
 void HandleSync(uint8_t from, Reader& r) {

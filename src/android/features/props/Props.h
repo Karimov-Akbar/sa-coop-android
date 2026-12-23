@@ -19,6 +19,8 @@ void Update();  // once a frame: ours looked at every 100 ms, the copies placed
 void OnPeerResync(uint8_t id);  // its game started over: everything again, its props of before gone
 void OnPeerLeave(uint8_t id);
 void Clear();
+// the copy of what that player holds in its hand (the cue of a pool table's owner), null for none
+void* HeldCopy(uint8_t player);
 void OnWorldGone();  // the world goes (CGame::ShutDownForRestart): what was kept of it is forgotten, untouched
 // an object another module tells the others about already (the host's crate in our hands, our mission's objects)
 extern bool (*sharedElsewhere)(void* object);

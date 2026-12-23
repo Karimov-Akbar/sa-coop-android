@@ -26,13 +26,16 @@ struct Build {
     // to 0x3702E4)
     uintptr_t frameUpdates[5];
     uintptr_t cheatWarned;  // Unexported::CHEAT_WARNED (2.11.311: adrp/ldrb and its strb in CCheat::AddToCheatString, 0x3E1424)
+    // Unexported::MENU_CONTROLS, a u16: CPad::DisablePlayerControls as it was when the pause menu opened (2.11.311: adrp/strh in
+    // Menu_SwitchOnFromGame 0x71B24C and CachePlayerControls 0x71B1D0, read back by Menu_SwitchOffToGame 0x71B644)
+    uintptr_t menuControls;
 };
 
 // Only these builds: the mod writes into the game by offsets read off them.
 constexpr Build kBuilds[] = {
     {"libGame.so", "2.11.311", {0x84, 0xa3, 0xaf, 0x6e, 0x60, 0x20, 0x3e, 0xfe, 0x45, 0xdc,
                                 0x9f, 0x06, 0xb7, 0x7c, 0xe5, 0xca, 0x9e, 0x9d, 0xac, 0xc9}, 0xC0C0C8, 0x838A68, 0x8380D0, 0x8387A8, 0x83DC58,
-     {0x37043C, 0x3708B8, 0x371B64, 0x370E08, 0x3712D0}, 0x968AC0},
+     {0x37043C, 0x3708B8, 0x371B64, 0x370E08, 0x3712D0}, 0x968AC0, 0xD0DE8C},
 };
 
 elf::Library g_lib;
@@ -70,6 +73,7 @@ uintptr_t Address(Unexported what) {
     case Unexported::FIRE_MANAGER: return g_build->fireManagerGot ? *(uintptr_t*)(g_lib.bias + g_build->fireManagerGot) : 0;
     case Unexported::PROJECTILE_INFO: return g_build->projectileInfoGot ? *(uintptr_t*)(g_lib.bias + g_build->projectileInfoGot) : 0;
     case Unexported::CHEAT_WARNED: return g_build->cheatWarned ? g_lib.bias + g_build->cheatWarned : 0;
+    case Unexported::MENU_CONTROLS: return g_build->menuControls ? g_lib.bias + g_build->menuControls : 0;
     }
     return 0;
 }

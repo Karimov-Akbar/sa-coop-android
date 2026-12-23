@@ -140,6 +140,7 @@ float Panel(float x, float y, float w, float h, const char* title) {
 void Label(float x, float y, const std::string& text, float size, uint32_t argb) { Text(x, y, text, size, argb); }
 
 bool Item(float x, float y, float w, float h, const std::string& label, bool enabled, bool lit, float size) {
+    size = Within(label, size, w * 0.98f);
     bool down = enabled && Pressed(x, y, w, h);
     uint32_t colour = !enabled ? kSaSlate : lit || down ? kSaBlue : kText;
     Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, colour, CENTER);
@@ -217,6 +218,7 @@ bool Slider(float x, float y, float w, float h, float& value, float lo, float hi
 }
 
 bool Tab(float x, float y, float w, float h, const std::string& label, bool active, float size) {
+    size = Within(label, size, w * 0.94f);
     bool down = Pressed(x, y, w, h);
     Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, active || down ? kSaBlue : kSaSlate, CENTER);
     if (active) Rect(x + w * 0.15f, y + h - H() * 0.006f, x + w * 0.85f, y + h, kSaBlue);
@@ -227,9 +229,7 @@ bool Choice(float x, float y, float w, float h, const std::string& label, bool c
     bool down = Pressed(x, y, w, h);
     if (chosen || down) Rect(x, y, x + w, y + h, chosen ? 0xFF16202A : 0xFF10161D);  // the PC's chosen and hovered rows
     uint32_t colour = marked ? kSaGreen : chosen ? kSaBlue : kText;
-    // a long name smaller, inside its own cell (it ran over the next column and the preview)
-    float room = w * 0.94f, wide = TextWidth(label, size);
-    if (wide > room && wide > 0.0f) size *= room / wide;
+    size = Within(label, size, w * 0.94f);
     Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, colour, CENTER);
     return Tapped(x, y, w, h);
 }
@@ -240,7 +240,8 @@ void TextBox(float x, float y, float w, float h, std::string* value, const std::
     float t = std::max(1.0f, H() * 0.002f);
     Rect(x, y, x + w, y + h, down ? kSaBlue : kSaLine);
     Rect(x + t, y + t, x + w - t, y + h - t, 0xFF0C1117);
-    float size = 0.036f, ty = y + (h - LineHeight(size)) * 0.5f;
+    float size = Within(value->empty() ? placeholder : password ? std::string(value->size(), '*') : *value, 0.036f, w - H() * 0.04f);
+    float ty = y + (h - LineHeight(size)) * 0.5f;
     if (value->empty()) Text(x + H() * 0.02f, ty, placeholder, size, kSaSlate);
     else Text(x + H() * 0.02f, ty, password ? std::string(value->size(), '*') : *value, size, 0xFFFFFFFF);
     if (!Tapped(x, y, w, h) || (!digits && !DialogsAvailable())) return;  // a number has the game's own keypad dialog
@@ -259,7 +260,8 @@ int Selector(float x, float y, float w, float h, const std::string& text) {
     bool left = Pressed(x, y, arrow, h), right = Pressed(x + w - arrow, y, arrow, h);
     Text(x + arrow * 0.5f, ty, "<", size, left ? kSaBlue : kText, CENTER);
     Text(x + w - arrow * 0.5f, ty, ">", size, right ? kSaBlue : kText, CENTER);
-    Text(x + w * 0.5f, ty, text, 0.036f, 0xFFFFFFFF, CENTER);
+    size = Within(text, 0.036f, w - 2.0f * arrow);
+    Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, text, size, 0xFFFFFFFF, CENTER);
     if (Tapped(x, y, arrow, h)) return -1;
     if (Tapped(x + w - arrow, y, arrow, h)) return 1;
     return 0;
@@ -271,7 +273,7 @@ bool Checkbox(float x, float y, float w, float h, const std::string& label, bool
     Rect(x, by, x + box, by + box, down ? kSaBlue : kSaLine);
     Rect(x + t, by + t, x + box - t, by + box - t, 0xFF0C1117);
     if (value) Rect(x + box * 0.25f, by + box * 0.25f, x + box * 0.75f, by + box * 0.75f, kSaBlue);
-    float size = 0.028f;  // the PC's long labels fit a half of the window this way
+    float size = Within(label, 0.028f, w - box - H() * 0.02f);  // the PC's long labels fit a half of the window this way
     Text(x + box + H() * 0.02f, y + (h - LineHeight(size)) * 0.5f, label, size, kText);
     if (!Tapped(x, y, w, h)) return false;
     value = !value;

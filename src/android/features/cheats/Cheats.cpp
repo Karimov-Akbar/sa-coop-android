@@ -74,6 +74,72 @@ int ThePcs(int here) {  // -1: this build's own
     return here < 45 ? here - 7 : here - 8;
 }
 
+// The mayhem cheat outlives itself in the game: turned on it makes the ped types hate the first 20 types in their
+// relations (CPedType::ms_apPedTypes, a CAcquaintance of five masks a type, respect to hate) and every ped there is hate
+// types 4-22, turned off it only turns its switch. The table is in the save, so the people of a mission fought each other
+// for good, and CAT_3 stood still over a man killed in its scene (22.12.2026). Not every type is spoilt: one that hates
+// any of the 20 by ped.dat (cops, gangs, criminals, prostitutes) is left as it is (REA 0x5B53BC). The mark of a spoilt one
+// is its hate for the types 2 and 3 (PLAYER_NETWORK, PLAYER_UNUSED), whom neither ped.dat nor the story's scripts name.
+constexpr int kPedTypes = 32, kRelations = 5, kHate = 4, MAYHEM = 21;
+constexpr uint32_t kNobody = 0xC, kTypesHated = 0xFFFFF, kPedsHated = 0x7FFFF0;
+constexpr int kPedSize = 0x9C8, kPedType = 0x720, kPedRelations = 0x63C;
+using Relations = uint32_t[kRelations];
+Relations** g_types = nullptr;        // CPedType::ms_apPedTypes
+Relations g_clean[kPedTypes] = {};    // as ped.dat has them, before any save is loaded over them
+bool g_cleanKnown = false;
+bool g_mayhemDue = false;             // a save was loaded or the cheat used: looked over once, as soon as the cheat is off
+uint8_t** g_peds = nullptr;           // CPools::ms_pPedPool: the peds, a flag byte each (bit 7: free), how many
+
+void (*o_loadPedData)() = nullptr;
+void H_loadPedData() {
+    o_loadPedData();
+    if (!*g_types) return;
+    memcpy(g_clean, *g_types, sizeof g_clean);
+    g_cleanKnown = true;
+}
+bool (*o_loadTypes)() = nullptr;
+bool H_loadTypes() {
+    g_mayhemDue = true;
+    return o_loadTypes();
+}
+void (*o_mayhem)() = nullptr;
+void H_mayhem() {
+    g_mayhemDue = true;
+    o_mayhem();
+}
+
+// what it still hates of these goes back to what it was: a relation a script has set since stays
+void Mend(Relations& r, const Relations& clean, uint32_t hated) {
+    uint32_t bits = r[kHate] & hated;
+    for (int k = 0; k < kRelations; ++k) r[k] = (r[k] & ~bits) | (clean[k] & bits);
+}
+
+// not every frame: a script of the player's own may set people on each other on purpose
+void MendMayhem() {
+    if (!g_mayhemDue || g_active[MAYHEM] || !g_cleanKnown || !*g_types) return;
+    g_mayhemDue = false;
+    Relations* types = *g_types;
+    int mended = 0, peds = 0;
+    for (int i = 4; i <= 22; ++i) {
+        if ((types[i][kHate] & kNobody) != kNobody || (g_clean[i][kHate] & kNobody) == kNobody) continue;
+        Mend(types[i], g_clean[i], kTypesHated);
+        ++mended;
+    }
+    uint8_t* pool = g_peds ? *g_peds : nullptr;
+    for (int i = 0; pool && i < Field<int32_t>(pool, 0x10); ++i) {
+        if (Field<uint8_t*>(pool, 8)[i] & 0x80) continue;
+        uint8_t* ped = Field<uint8_t*>(pool, 0) + (size_t)i * kPedSize;
+        uint32_t type = Field<uint32_t>(ped, kPedType);
+        if (type < 2 || type >= kPedTypes) continue;  // the players, whom the cheat leaves alone
+        auto& r = Field<Relations>(ped, kPedRelations);
+        bool born = (r[kHate] & kNobody) == kNobody;  // of a spoilt type; else there already when the cheat came
+        if (!born && (r[kHate] & 0xFFFF0) != 0xFFFF0) continue;
+        Mend(r, types[type], born ? kTypesHated | kPedsHated : kPedsHated);
+        ++peds;
+    }
+    if (mended || peds) LOGI("The mayhem cheat is off: the relations of %d ped types and %d people are as they were", mended, peds);
+}
+
 // the cheat the key completes: the game's own search over the string with the key put first (AddToCheatString: the
 // newest keys first, the longest run first, at least 6 keys)
 int Completes(char key) {
@@ -157,7 +223,7 @@ void Handle(uint8_t from, Reader& r) {
         if (melee) Cmd(0x01B2).I(h).I(melee).I(1).Run();       // GIVE_WEAPON_TO_CHAR: its own back
         Cmd(0x01B9).I(h).I(current).Run();                     // SET_CURRENT_CHAR_WEAPON
     }
-    chat::Add(Format(TR("Чит-код от %s действует и у вас.", "The cheat %s entered works for you too."), s.PeerName(from).c_str()),
+    chat::Add(Format(TR("Чит-код игрока %s сработал и у вас.", "%s's cheat works for you too."), s.PeerName(from).c_str()),
               kSystem);
     LOGI("Cheat %d (%d here) from player %d applied", id, here, from);
 }
@@ -167,11 +233,11 @@ void Handle(uint8_t from, Reader& r) {
 bool On(int here) { return g_active && here >= 0 && here < kCheats && g_active[here]; }
 
 std::string Blocked() {
-    if (!g_active || !g_functions) return TR("В этой игре чит-коды недоступны.", "Cheats are not available in this game.");
+    if (!g_active || !g_functions) return TR("В этой игре чит-коды недоступны.", "Cheat codes are not available in this game.");
     if (Banned())
-        return net::Net().IsHost() ? TR("Чит-коды запрещены всем, и вам тоже.", "Cheat codes are off for everyone, you too.")
-                                   : TR("Хост запретил чит-коды.", "The host turned cheat codes off.");
-    if (g_cutscene && *g_cutscene) return TR("Во время катсцены чит-коды не работают.", "Cheats do not work during a cutscene.");
+        return net::Net().IsHost() ? TR("Чит-коды отключены у всех, и у вас тоже.", "Cheat codes are off for everyone, including you.")
+                                   : TR("Хост отключил чит-коды.", "The host has turned off cheat codes.");
+    if (g_cutscene && *g_cutscene) return TR("Во время катсцены чит-коды не работают.", "Cheat codes do not work during a cutscene.");
     return {};
 }
 
@@ -216,6 +282,7 @@ Spawned LastSpawn(int& model) {
 
 void Update() {
     UpdateMapTeleport();
+    if (g_active && FindPlayerPed && FindPlayerPed(-1)) MendMayhem();
     if (int model = std::exchange(g_spawnAsked, -1); model >= 0) Spawn(model);
     int here = g_asked;
     g_asked = -1;
@@ -258,6 +325,12 @@ void Install() {
     }
     if (!game::Hook("_ZN6CCheat16AddToCheatStringEc", (void*)HookAdd, (void**)&o_add))
         LOGE("cheats: the typed keys are not seen, ours stay here and the host's ban does not hold");
+    g_types = (Relations**)game::Addr("_ZN8CPedType13ms_apPedTypesE");
+    g_peds = (uint8_t**)game::Addr("_ZN6CPools11ms_pPedPoolE");
+    if (!g_types || !game::Hook("_ZN8CPedType11LoadPedDataEv", (void*)H_loadPedData, (void**)&o_loadPedData) ||
+        !game::Hook("_ZN8CPedType4LoadEv", (void*)H_loadTypes, (void**)&o_loadTypes) ||
+        !game::Hook("_ZN6CCheat11MayhemCheatEv", (void*)H_mayhem, (void**)&o_mayhem))
+        LOGE("cheats: the ped types' relations are not known, the mayhem cheat stays in a save");
     net::Net().SetHandler(proto::G_CHEAT, Handle);
 }
 

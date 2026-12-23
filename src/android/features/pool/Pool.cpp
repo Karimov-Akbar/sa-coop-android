@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <strings.h>
+#include <utility>
 #include <vector>
 
 #include "common/api/protocol/Protocol.h"
@@ -29,6 +30,7 @@
 namespace coop::pool {
 
 std::function<void()> onStart;
+void* (*heldCopy)(uint8_t player) = nullptr;
 
 namespace {
 
@@ -44,7 +46,15 @@ enum : uint8_t {
 };
 // the PC's pad buttons (CPad's order, the first 20 values of its state) POOL2 reads of the second pad (180@, whose turn)
 constexpr int kSelect = 13, kTriangle = 15, kCross = 16;
-constexpr uint64_t kExpectMs = 70000, kQuietMs = 10000, kGlideMs = 60, kTableQuietMs = 3000, kTapMs = 250;
+// the owner's time to make its bet once the other player said yes: the contest's own to start (kStartMs) ends first and
+// says who was late
+constexpr uint64_t kAskMs = 185000;
+// kQuietMs: with no word of the second player's input its turns are the owner's. The owner's view is waited for longer: a
+// window put away for a moment ended the game for two (as the PC's)
+constexpr uint64_t kExpectMs = kAskMs + 10000, kQuietMs = 10000, kViewQuietMs = 20000, kGlideMs = 60, kTableQuietMs = 3000, kTapMs = 250;
+// our own table is left so long after our yes: the owner's game says at once when it has no bet screen to offer
+// (OP_FAIL), and our table is still ours then. A start is kept for its end no longer than the owner waits for our input
+constexpr uint64_t kLeaveAfterMs = 1500, kStartKeptMs = 8000;
 constexpr int kMatrix = 0x18, kClump = 0x20, kEntityFlags = 0x28, kModel = 0x32, kArea = 0x4B, kMoveSpeed = 0x68, kPedType = 0x720,
               kLocals = 0x6C, kModelInfos = 20000;
 constexpr uint32_t kVisible = 0x80;  // CEntity's flags: bIsVisible
@@ -78,6 +88,25 @@ void* Thread(const char* name) {
     return nullptr;
 }
 bool OwnPool2() { return Thread("pool2") != nullptr; }  // a game of our own at a table here
+bool IsPool2(void* s) { return s && Field<uint8_t>(s, 0x12C) && !strncasecmp((const char*)s + 0x10, "pool2", 8); }  // m_bIsMission
+void* Pool2() {
+    void* s = Thread("pool2");
+    return IsPool2(s) ? s : nullptr;
+}
+int32_t* (*LocalVar)(void*, uint32_t) = nullptr;  // CRunningScript::GetPointerToLocalVariable
+int32_t Local(int n) {
+    void* s = Pool2();
+    int32_t* v = s && LocalVar ? LocalVar(s, (uint32_t)n) : nullptr;
+    return v ? *v : 0;
+}
+// POOL2's locals here (mainv1.scm's lined up with main.scm's: 9 on, 8 from the cue's sight on): our cue, the
+// opponent's, the opponent (the second player's place), the mode for two, whose turn (the pad of it), the table, the bet,
+// the part of the game (1: the bet) and its stage (3 there: the bet screen, 99 the bet made), the back button seen held
+// (1 at the start: let go once before it counts), the shot being taken (the cue's pull)
+constexpr int kOurCue = 115, kTheirCue = 116, kOpponent = 222, kTwoPlayers = 187, kTurn = 189, kTable = 172, kBet = 164,
+              kPart = 43, kStage = 44, kBackHeld = 136, kShooting = 238;
+bool BetScreen() { return Local(kPart) == 1 && Local(kStage) == 3; }
+bool BetMade() { return Local(kPart) > 1 || (Local(kPart) == 1 && Local(kStage) == 99); }
 bool TableModel(int model) { return model == 2964 || model == 3094; }  // k_pooltablesm, k_pooltableb
 bool ObjectModel(int model) {
     return model >= 300 && model < kModelInfos && !(model >= 400 && model <= 611) && g_modelInfos && g_modelInfos[model];
@@ -128,8 +157,11 @@ struct Input {
     float lastX = 0, lastY = 0;
     int buttonFinger = -1, button = -1;  // the button a finger holds
     uint64_t tapUntil[20] = {};          // a button let go is held this long yet: a press of one frame could be missed there
+    int spinFinger = -1;                 // the finger on the corner's cue ball, and its place there (-1..1)
+    float spinX = 0, spinY = 0;
 } g_in;
 std::atomic<bool> g_atTable{false}, g_ourTurn{false};
+std::atomic<bool> g_spinShown{false};  // the corner's cue ball is on our screen (DrawSpin)
 
 enum : int { B_STRIKE = 0, B_VIEW = 1, B_LEAVE = 2, B_COUNT = 3 };
 constexpr int kButtonPad[B_COUNT] = {kCross, kSelect, kTriangle};
@@ -146,6 +178,43 @@ int ButtonAt(float x, float y) {
     }
     return -1;
 }
+
+// The corner's cue ball for the second player (POOL2 draws it as sprites on the owner's screen alone): left of our three
+// buttons, which lie where the script has it (565, 386 of 640 x 448), in its size there (67 of 448).
+void SpinPlace(float& cx, float& cy, float& r) {
+    float H = ui::ScreenH();
+    r = H * 67.0f / 448.0f * 0.5f;
+    cx = ui::ScreenW() * 0.84f - H * 0.03f - r, cy = H * 0.8f;
+}
+constexpr float kSpinLimit = 0.625f;  // POOL2 keeps the point within its ball's width / 3.2 of the middle
+
+// An animation of the owner's game at our moment (the PC's). Running, it goes on from the view at its speed. Held (the
+// backswing: POOL2 stops POOL_*_SHOT and sets its time itself every frame, the first quarter of it), it glides from where
+// it is shown to its newest time in kGlideMs, as the balls do.
+struct Timed {
+    int block = -1;  // this game's IFP block, and the animation's name's key
+    uint32_t key = 0;
+    float from = 0.0f, time = 0.0f, speed = 1.0f;
+    uint64_t ms = 0;
+
+    bool Held() const { return speed < 0.01f; }
+    float Now() const {
+        float passed = (float)(NowMs() - ms);
+        return Held() ? from + (time - from) * std::min(1.0f, passed / (float)kGlideMs) : time + passed / 1000.0f * speed;
+    }
+    void Take(int b, uint32_t k, float t, float s) {
+        float shown = ms && b == block && k == key ? Now() : t;
+        from = std::fabs(shown - t) > 0.5f ? t : shown;
+        block = b, key = k, time = t, speed = std::clamp(s, 0.0f, 10.0f), ms = NowMs();
+    }
+    // its time on that association of ours: a held one's every frame, a running one's only when it is far off
+    void Put(void* a, float total, bool looped, float slack) const {
+        anim::Speed(a) = speed;
+        float t = Now();
+        t = looped && total > 0.0f ? std::fmod(t, total) : std::clamp(t, 0.0f, total);
+        if (std::fabs(anim::Time(a) - t) > (Held() ? 0.001f : slack)) anim::SetTime(a, t);
+    }
+};
 
 // ---- the second player: the table is the owner's
 // The aim comes back from the owner's game a round trip and a view (50 ms) later, and the camera glided after it: the
@@ -178,16 +247,15 @@ struct Joined {
     CVector at{}, start{};  // the opponent's place now and at our first view
     float heading = 0.0f;    // radians
     float shownHeading = 1000.0f;
-    int block = -1;
-    uint32_t key = 0;
-    float time = 0.0f, speed = 1.0f;
+    Timed body;  // the opponent's animation
     uint16_t flags = 0;
     bool placed = false;
     void* applied = nullptr;  // the animation our player plays of the opponent's
-    int cueBlock = -1;
-    uint32_t cueKey = 0;
-    float cueTime = 0.0f;
+    Timed cue;  // the opponent's cue's own animation there
     uint16_t cueFlags = 0;
+    Timed ownerBody, ownerCue;  // the owner's own player's and its cue's (none from an owner's game before 0.3.6.1)
+    bool spin = false;          // the owner's screen shows the corner's cue ball
+    float spinX = 0.0f, spinY = 0.0f, spinShownX = 0.0f, spinShownY = 0.0f;  // the struck point on it, there and here
     int cueSlot = -1;  // the opponent's cue: in our player's hand
     void* cueApplied = nullptr;
     std::map<uint8_t, Mirror> mirrors;  // the owner's objects by their cleanup slot
@@ -235,6 +303,14 @@ float Lead() {
 
 uint8_t g_expectFrom = 0xFF;
 uint64_t g_expectUntil = 0;
+// Our own POOL2 stood at its bet screen as we said yes to another table's game: it is left as by its back button
+// (OwnerAnswer). It gives the bet back and ends by itself some frames later, and the owner's start may come before that.
+bool g_left = false;
+struct Kept {
+    uint8_t from = 0xFF;
+    int32_t stake = 0;
+    uint64_t ms = 0;
+} g_kept;
 
 void DeleteMirror(Mirror& m) {
     if (m.handle >= 0 && GetObject(m.handle)) Cmd(0x0108).I(m.handle).Run();  // DELETE_OBJECT
@@ -252,6 +328,7 @@ void StopCamera() {
     Cmd(0x0373).Run();  // SET_CAMERA_BEHIND_PLAYER
 }
 
+void JoinBegin(uint8_t from);
 void JoinStart(uint8_t from) {
     // Only the game we said yes to, in its time: a start from anyone would freeze our player at that table
     if (from != g_expectFrom || NowMs() >= g_expectUntil) {
@@ -260,18 +337,33 @@ void JoinStart(uint8_t from) {
         return;
     }
     g_expectFrom = 0xFF;
+    if (Pool2() && !BetMade()) {
+        g_kept = {from, 0, NowMs()};
+        if (onStart) onStart();  // played together: the contest's time to start is not ours any more
+        LOGI("Pool for two at %s's table: once our own table is left", Name(from).c_str());
+        return;
+    }
+    JoinBegin(from);
+}
+
+void JoinBegin(uint8_t from) {
     void* me = FindPlayerPed(-1);
     if (OwnPool2() || !me) {  // a game of our own runs all the same: the owner plays the second player's shots itself
         Send(OP_BUSY, from);
-        chat::Add(Format(TR("У вас своя партия: за столом игрока %s удары второго игрока делает он сам.",
-                            "You play a game of your own: at %s's table they take the second player's shots."),
+        chat::Add(Format(TR("Вы начали свою партию. За столом игрока %s за второго игрока теперь бьёт он сам.",
+                            "You have started your own game. At %s's table they now take the second player's shots."),
                          Name(from).c_str()),
                   kSystem);
+        LOGI("Pool for two at %s's table refused: a POOL2 of our own runs", Name(from).c_str());
         return;
     }
     g_join = {};
     g_join.from = from;
     g_join.viewMs = NowMs();
+    {  // a finger still down as the last game ended: its lift came with no table to take it
+        std::lock_guard<std::mutex> lock(g_in.mutex);
+        g_in.buttonFinger = g_in.button = g_in.dragFinger = g_in.spinFinger = -1, g_in.dx = g_in.dy = 0;
+    }
     if (onStart) onStart();  // played together now
     int h = GetPedRef(me);
     Cmd(0x01B4).I(0).I(0).Run();  // SET_PLAYER_CONTROL off: our input plays at the owner's table
@@ -280,14 +372,32 @@ void JoinStart(uint8_t from) {
     Cmd(0x04D7).I(h).I(1).Run();  // FREEZE_CHAR_POSITION: placed by the view
     Cmd(0x06AB).I(h).I(1).Run();  // HIDE_CHAR_WEAPON_FOR_SCRIPTED_CUTSCENE: the cue in hand, as POOL2 has it
     g_atTable = true;
-    chat::Add(Format(TR("Партия вдвоём за столом игрока %s: вы играете вторым, удары по очереди.",
-                        "A game for two at %s's table: you play second, turn by turn."),
+    chat::Add(Format(TR("Партия вдвоём за столом игрока %s. Вы играете вторым. Вы бьёте по очереди.",
+                        "A game for two at %s's table. You play second. You take turns."),
                      Name(from).c_str()),
               kSystem);
-    chat::Add(TR("Прицел: ведите пальцем влево и вправо. Удар: кнопка «Удар», потом потяните палец вниз и резко вверх.",
-                 "Aim: drag a finger left and right. To strike: the button \"Strike\", then pull the finger down and flick it up."),
+    chat::Add(TR("Чтобы прицелиться, ведите пальцем влево и вправо. Чтобы ударить, нажмите «Удар», потяните палец вниз и резко вверх.",
+                 "To aim, drag a finger left and right. To shoot, press \"Strike\", pull the finger down and flick it up."),
               kSystem);
     LOGI("Pool for two at %s's table", Name(from).c_str());
+}
+
+// the owner's bet: ours is no more than we have, and the owner is told so
+void JoinStake(uint8_t from, int32_t stake) {
+    g_join.stake = std::min(stake, std::max(Money(), 0));
+    if (g_join.stake < stake) SendStake(from, g_join.stake);
+    chat::Add(g_join.stake > 0 ? Format(TR("Ставка $%d. Проигравший отдаёт её победителю.",
+                                           "The stake is $%d. The loser pays it to the winner."),
+                                        g_join.stake)
+                               : TR("У вас нет денег. Партия будет без ставки.", "You have no money. The game has no stake."),
+              kSystem);
+}
+
+void KeptUpdate() {
+    if (g_kept.from == 0xFF || (OwnPool2() && NowMs() - g_kept.ms < kStartKeptMs)) return;
+    Kept k = std::exchange(g_kept, {});
+    JoinBegin(k.from);
+    if (g_join.from == k.from && k.stake > 0) JoinStake(k.from, k.stake);
 }
 
 struct Leave {
@@ -342,7 +452,7 @@ void JoinEnd() {
     Cmd(0x0826).I(1).Run();       // DISPLAY_HUD
     LOGI("Pool for two at %s's table: over", Name(g_join.from).c_str());
     g_join = {};
-    g_atTable = false, g_ourTurn = false;
+    g_atTable = false, g_ourTurn = false, g_spinShown = false;
 }
 
 void ReadView(Reader& r) {
@@ -366,8 +476,25 @@ void ReadView(Reader& r) {
         return;
     g_join.src = {s.x, s.y, s.z}, g_join.front = {f.x / fl, f.y / fl, f.z / fl};
     g_join.at = {at.x, at.y, at.z}, g_join.heading = heading;
-    g_join.block = block, g_join.key = key, g_join.time = time, g_join.speed = std::clamp(speed, 0.0f, 10.0f), g_join.flags = flags;
-    g_join.cueBlock = cueBlock, g_join.cueKey = cueKey, g_join.cueTime = cueTime, g_join.cueFlags = cueFlags;
+    g_join.body.Take(block, key, time, speed), g_join.flags = flags;
+    g_join.cue.Take(cueBlock, cueKey, cueTime, speed), g_join.cueFlags = cueFlags;  // POOL2 keeps it at its holder's time
+    if (r.Remaining() >= 37) {
+        int ob = anim::BlockByKey(r.U32());
+        uint32_t ok = r.U32();
+        float ot = r.F32(), os = r.F32();
+        int ocb = anim::BlockByKey(r.U32());
+        uint32_t ock = r.U32();
+        float oct = r.F32();
+        bool spin = r.U8() == 1;
+        float x = r.F32(), y = r.F32();
+        if (std::isfinite(ot + os + oct + x + y)) {
+            g_join.ownerBody.Take(ob, ok, ot, os);
+            g_join.ownerCue.Take(ocb, ock, oct, os);
+            g_join.spinX = std::clamp(x, -1.0f, 1.0f), g_join.spinY = std::clamp(y, -1.0f, 1.0f);
+            if (spin && !g_join.spin) g_join.spinShownX = g_join.spinX, g_join.spinShownY = g_join.spinY;
+            g_join.spin = spin;
+        }
+    }
     g_join.viewMs = NowMs();
     if ((turn == 1) != g_ourTurn) g_join.sent.clear();  // a turn's drag aims nothing in the next
     g_ourTurn = turn == 1;
@@ -523,7 +650,7 @@ void Puppet() {
     if (auto* m = Field<uint8_t*>(me, kMatrix)) *(CVector*)(m + 0x30) = lead != 0.0f ? AroundBall(g_join.at, lead) : g_join.at;
     Field<CVector>(me, kMoveSpeed) = CVector{};
     void* clump = Field<void*>(me, kClump);
-    void* h = g_join.block >= 0 ? anim::Find(g_join.block, g_join.key) : nullptr;
+    void* h = g_join.body.block >= 0 ? anim::Find(g_join.body.block, g_join.body.key) : nullptr;
     if (!clump || !h) return;
     void* mine = nullptr;
     for (void* a = anim::First(clump); a; a = anim::Next(a))
@@ -537,11 +664,26 @@ void Puppet() {
         g_join.blends = 0, g_join.blendsMs = NowMs();
     }
     if (!mine) return;
-    anim::Speed(mine) = g_join.speed;
-    float t = g_join.time + (float)(NowMs() - g_join.viewMs) / 1000.0f * g_join.speed, total = anim::Total(h);
-    t = (g_join.flags & anim::F_LOOPED) && total > 0.0f ? std::fmod(t, total) : std::min(t, total);
-    if (std::fabs(anim::Time(mine) - t) > 0.15f) anim::SetTime(mine, t);
+    // held, exactly: put right only when 0.15 s off, the arms stood through most of the backswing (21.12)
+    g_join.body.Put(mine, anim::Total(h), (g_join.flags & anim::F_LOOPED) != 0, 0.15f);
     g_join.applied = h;
+}
+
+// The owner's copy at the table and the cue in its hand, by the view: anims and props started their animations, and from
+// there each ran by itself. The owner's backswing stood still here, and its cue struck at once and stayed at its end.
+void OwnerSwing() {
+    auto follow = [](const Timed& t, void* clump) {
+        void* h = t.block >= 0 ? anim::Find(t.block, t.key) : nullptr;
+        for (void* a = h ? anim::First(clump) : nullptr; a; a = anim::Next(a))
+            if (anim::Hierarchy(a) == h && anim::Delta(a) >= 0.0f && !(anim::Flags(a) & anim::F_LOOPED)) t.Put(a, anim::Total(h), false, 0.1f);
+    };
+    int h = players::HandleOf(g_join.from);
+    void* copy = h >= 0 ? GetPed(h) : nullptr;
+    if (!copy || ((Field<uint8_t>(copy, 0x585) & 1) && Field<void*>(copy, 0x708)) || !Field<void*>(copy, kClump)) return;
+    follow(g_join.ownerBody, Field<void*>(copy, kClump));
+    void* cue = heldCopy ? heldCopy(g_join.from) : nullptr;
+    void* clump = cue ? Field<void*>(cue, kClump) : nullptr;
+    if (anim::HasAnims(clump)) follow(g_join.ownerCue, clump);
 }
 
 // the opponent's cue in our player's hand (TASK_PICK_UP_OBJECT as POOL2 gives it), with its own animation at our pace
@@ -556,8 +698,8 @@ void HoldCue() {
         Cmd(0x070A).I(ref).I(cue).F(0.0f).F(0.0f).F(0.0f).I(6).I(16).S("NULL").S("NULL").I(1).Run();
     }
     void* clump = Field<void*>(o, kClump);
-    void* h = g_join.cueBlock >= 0 ? anim::Find(g_join.cueBlock, g_join.cueKey) : nullptr;
-    if ((!h && g_join.cueBlock >= 0) || !anim::ReadyClump(clump)) return;  // its IFP loads, or the cue is not built yet
+    void* h = g_join.cue.block >= 0 ? anim::Find(g_join.cue.block, g_join.cue.key) : nullptr;
+    if ((!h && g_join.cue.block >= 0) || !anim::ReadyClump(clump)) return;  // its IFP loads, or the cue is not built yet
     void* mine = nullptr;
     for (void* a = anim::First(clump); a; a = anim::Next(a))
         if (anim::Hierarchy(a) == g_join.cueApplied && anim::Delta(a) >= 0.0f) mine = a;
@@ -569,7 +711,7 @@ void HoldCue() {
     g_join.cueApplied = h;
     if (!mine) return;
     anim::Speed(mine) = 0.0f;  // its time is set here
-    float t = g_join.cueTime + (float)(NowMs() - g_join.viewMs) / 1000.0f * g_join.speed, total = anim::Total(h);
+    float t = g_join.cue.Now(), total = anim::Total(h);
     anim::SetTime(mine, (g_join.cueFlags & anim::F_LOOPED) && total > 0.0f ? std::fmod(t, total) : std::clamp(t, 0.0f, total));
 }
 
@@ -606,6 +748,22 @@ void SendInput() {
         mx = g_in.dx * kTouchMouse;
         my = g_in.dy;
         g_in.dx = g_in.dy = 0;
+        // A finger on the corner's cue ball draws the point after it, as at a table of our own (widget 35): the left stick
+        // of the second pad, which POOL2 moves the point by, 5 / 128 of it a frame. The point is seen here a round trip and
+        // a view later, so the longer those take the slower it goes: faster it swung about the finger (tried in numbers,
+        // owners of 30 to 120 frames a second, up to 300 ms). A phone owner's game takes no stick of 8 or less
+        if (g_in.spinFinger >= 0 && g_ourTurn && g_join.spin) {
+            auto& s = net::Net();
+            bool phone = g_join.from != s.HostId() || s.PhoneHost();  // not the host: which of the two is not known
+            float late = (std::min<float>((float)s.Rtt(), 400.0f) + 50.0f) / 1000.0f;
+            auto stick = [&](float want, float have) -> int16_t {
+                float off = std::fabs(want - have);
+                if (off < (phone ? std::max(0.05f, 0.3f * late) : 0.05f)) return 0;
+                auto v = (int16_t)std::max(phone ? 9.0f : 1.0f, off * std::min(40.0f, 5.0f / late));
+                return want > have ? v : (int16_t)-v;
+            };
+            pad[0] = stick(g_in.spinX, g_join.spinX), pad[1] = stick(g_in.spinY, g_join.spinY);
+        }
     }
     mx = std::clamp(mx, -200.0f, 200.0f), my = std::clamp(my, -200.0f, 200.0f);
     uint64_t now = NowMs();
@@ -621,14 +779,15 @@ void SendInput() {
 
 void JoinUpdate() {
     if (g_join.from == 0xFF) return;
-    if (NowMs() - g_join.viewMs > kQuietMs) {  // the owner's game went quiet: its POOL2 is told ours went
-        LOGI("Pool for two: no view of the table for %llu s", (unsigned long long)(kQuietMs / 1000));
+    if (NowMs() - g_join.viewMs > kViewQuietMs) {  // the owner's game went quiet: its POOL2 is told ours went
+        LOGI("Pool for two: no view of the table for %llu s", (unsigned long long)(kViewQuietMs / 1000));
         Send(OP_BUSY, g_join.from, 1);
         return JoinEnd();
     }
     if (g_join.camOn) ApplyCamera();
     Puppet();
     HoldCue();
+    OwnerSwing();
     MoveMirrors();
     HideOwnOpponent();
     SendInput();
@@ -699,33 +858,20 @@ void LeaveUpdate() {
 }
 
 // ---------------------------------------------------------------- the owner: the table is ours (the PC's owner side)
-// POOL2's locals here (mainv1.scm's lined up with main.scm's: 9 on, 8 from the cue's sight on): our cue, the
-// opponent's, the opponent (the second player's place), the mode for two, whose turn (the pad of it), the table, the bet,
-// the stage (3: the bet screen), the shot being taken (the cue's pull)
-constexpr int kOurCue = 115, kTheirCue = 116, kOpponent = 222, kTwoPlayers = 187, kTurn = 189, kTable = 172, kBet = 164,
-              kStage = 44, kShooting = 238;
 // Its touch widgets: 90 accept, take the shot, go on; 18 the view; 74 back, leave; 175 the drag (the aim, the cue's
 // pull, the spin's values); 35 the spin; 36 the cue ball's place. Each step of POOL2 has one, as the phone's own player
 // plays by touch; the pad's and controller's ways (189@, HID_IMPLEMENTS) are left to it otherwise.
 enum : int { W_GO = 90, W_VIEW = 18, W_BACK = 74, W_DRAG = 175, W_SPIN = 35, W_BALL = 36 };
-constexpr uint64_t kAskMs = 60000, kViewMs = 50, kTableMs = 1000, kQuitHoldMs = 1000;
+constexpr uint64_t kViewMs = 50, kTableMs = 1000, kQuitHoldMs = 1000;
+// the corner's cue ball and the point on it the cue strikes (DRAW_SPRITE 1 and 2 of LD_POOL): x, y, width, height of each
+constexpr int kSpinBall = 628, kSpinPoint = 632;
 constexpr int kCleanups = 75;  // CTheScripts::MissionCleanUp: 75 of {u8 type, i32 handle}
 
-int32_t* (*LocalVar)(void*, uint32_t) = nullptr;  // CRunningScript::GetPointerToLocalVariable
 const uint8_t* g_camera = nullptr;                  // TheCamera: its matrix's forward 0x980, place 0x9A0
 const float* g_fov = nullptr;                       // CDraw::ms_fFOV
 const uint8_t* g_cleanup = nullptr;                 // CTheScripts::MissionCleanUp
 const uint32_t* g_frame = nullptr;                  // CTimer::m_FrameCounter
 
-void* Pool2() {
-    void* s = Thread("pool2");
-    return s && Field<uint8_t>(s, 0x12C) ? s : nullptr;  // CRunningScript::m_bIsMission
-}
-int32_t Local(int n) {
-    void* s = Pool2();
-    int32_t* v = s && LocalVar ? LocalVar(s, (uint32_t)n) : nullptr;
-    return v ? *v : 0;
-}
 uint32_t Frame() { return g_frame ? *g_frame : 0; }
 
 struct Owner {
@@ -733,6 +879,7 @@ struct Owner {
     uint64_t askUntil = 0;    // asked of the bet screen, not on yet
     bool on = false;
     bool alone = false;       // it left mid-game: our own touch plays its turns
+    bool quiet = false;       // alone for its silence only: its first new input takes it back to the table
     bool accepted = false;    // our bet made on the bet screen: the game for two starts with it
     int32_t stake = 0;        // what the loser gives the winner
     int16_t pad[20] = {};     // its buttons and sticks
@@ -740,6 +887,7 @@ struct Owner {
     float mx = 0.0f, my = 0.0f;  // its mouse since we last made our widgets' values of it
     int turn = 0, opponent = -1, cue = -1;
     uint64_t sentMs = 0, inputMs = 0;
+    uint64_t spinMs = 0;  // POOL2 last drew the corner's cue ball then
     // its buttons let go as our widgets' releases (0 W_GO by CROSS, 1 W_VIEW by SELECT, 2 W_BACK by TRIANGLE): pending till
     // POOL2 asks, then shown that whole frame
     bool pending[3] = {};
@@ -791,11 +939,11 @@ void OwnerStart() {
     Send(OP_START, g_own.with);
     if (g_own.stake > 0) SendStake(g_own.with, g_own.stake);
     if (onStart) onStart();  // played together now: the game's winner is the result
-    chat::Add(Format(TR("Партия вдвоём: %s играет вторым, удары по очереди.", "A game for two: %s plays second, turn by turn."),
+    chat::Add(Format(TR("Партия вдвоём. Вторым играет %s. Вы бьёте по очереди.", "A game for two. %s plays second. You take turns."),
                      Name(g_own.with).c_str()),
               kSystem);
     if (g_own.stake > 0)
-        chat::Add(Format(TR("Ставка $%d: проигравший отдаёт её победителю.", "The stake is $%d: the loser gives it to the winner."),
+        chat::Add(Format(TR("Ставка $%d. Проигравший отдаёт её победителю.", "The stake is $%d. The loser pays it to the winner."),
                          g_own.stake),
                   kSystem);
     LOGI("Pool for two with %s at our table, stake $%d", Name(g_own.with).c_str(), g_own.stake);
@@ -808,34 +956,63 @@ void OwnerEnd() {
     if (!g_own.on) {
         Send(OP_FAIL, g_own.with, Pool2() ? 0 : 1);  // our game began alone, or the table was left
         LOGI("Pool for two: our game began alone or the table was left");
-    } else if (!g_own.alone) {
+    } else if (!g_own.alone || g_own.quiet) {
         Send(OP_END, g_own.with);
         LOGI("Pool for two over");
     }
     g_own = {};
 }
 
-// the second player gone mid-game: its turns are ours, and the bar's opponent stands there again
-void OwnerAlone(bool busy) {
+// what the second player did before its turn plays nothing
+void TurnClean() {
+    g_own.mx = g_own.my = 0.0f, g_own.aimFrames = 0, g_own.pulling = g_own.strike = false;
+    g_own.acc = g_own.pullMax = g_own.pullY = 0.0f;
+    for (bool& p : g_own.pending) p = false;
+}
+
+// the second player gone mid-game or silent: its turns are ours, and the bar's opponent stands there again
+enum Gone { OWN_GAME, LEFT, SILENT };
+void OwnerAlone(Gone why) {
     ShowOpponent();
     CueBack();
     players::SetAvatar(g_own.with, -1);
-    g_own.alone = true;
-    chat::Add(Format(busy ? TR("У игрока %s своя партия: удары второго игрока теперь ваши.",
-                               "%s plays a game of their own: the second player's shots are yours now.")
-                          : TR("%s нет в игре: удары второго игрока теперь ваши.", "%s is gone: the second player's shots are yours now."),
+    g_own.alone = true, g_own.quiet = why == SILENT;
+    chat::Add(Format(why == OWN_GAME ? TR("У игрока %s началась своя партия. Теперь за второго игрока бьёте вы.",
+                                          "%s has started their own game. You now take the second player's shots.")
+                     : why == SILENT ? TR("Игрок %s не отвечает. Теперь за второго игрока бьёте вы.",
+                                          "%s is not responding. You now take the second player's shots.")
+                                     : TR("Игрок %s вышел из игры. Теперь за второго игрока бьёте вы.",
+                                          "%s has left the game. You now take the second player's shots."),
                      Name(g_own.with).c_str()),
               kSystem);
+    LOGI("Pool for two: the second player's shots are ours now (%s)", why == OWN_GAME ? "its own game" : why == SILENT ? "silent" : "left");
+}
+
+// Its game stood for a while (a phone's window put away for a message, 22.12) and plays on: OwnerUpdate gives it the
+// opponent's place and cue again
+void OwnerBack() {
+    g_own.alone = g_own.quiet = false;
+    TurnClean();
+    chat::Add(Format(TR("Игрок %s вернулся и снова играет вторым.", "%s is back and plays second again."), Name(g_own.with).c_str()), kSystem);
+    LOGI("Pool for two: %s is back at our table", Name(g_own.with).c_str());
 }
 
 void Won(bool second) {
     Send(OP_RESULT, g_own.with, second ? 1 : 0);
-    chat::Add(second ? Format(TR("Партия: побеждает %s.", "The game: %s wins."), Name(g_own.with).c_str())
-                     : std::string(TR("Партия: побеждаете вы.", "The game: you win.")),
+    chat::Add(second ? Format(TR("Партия окончена. Побеждает %s.", "The game is over. %s wins."), Name(g_own.with).c_str())
+                     : std::string(TR("Партия окончена. Вы победили.", "The game is over. You win.")),
               kSystem);
     LOGI("Pool for two: %s won", second ? "the second player" : "we");
     Settle(g_own.stake, !second);
     g_own.stake = 0;
+}
+
+// a cue's own animation (POOL_*_O) and its IFP block, null for none
+void* CueAnim(int cue, int& block) {
+    void* o = GetObject(cue);
+    void* clump = o ? Field<void*>(o, kClump) : nullptr;
+    void* a = anim::HasAnims(clump) ? anim::Main(clump) : nullptr;
+    return a && anim::Locate(anim::Hierarchy(a), block) ? a : nullptr;
 }
 
 void SendView(void* npc) {
@@ -846,11 +1023,8 @@ void SendView(void* npc) {
     int block = -1;
     if (!a || !anim::Locate(anim::Hierarchy(a), block)) a = nullptr;
     // the opponent's cue's own animation (POOL_*_O, in step with its holder's): the second player's hand holds its mirror
-    void* cue = GetObject(Local(kTheirCue));
-    void* cc = cue ? Field<void*>(cue, kClump) : nullptr;
-    void* ca = anim::HasAnims(cc) ? anim::Main(cc) : nullptr;
     int cueBlock = -1;
-    if (!ca || !anim::Locate(anim::Hierarchy(ca), cueBlock)) ca = nullptr;
+    void* ca = CueAnim(Local(kTheirCue), cueBlock);
     Writer w(proto::G_POOL);
     w.U8(OP_VIEW), w.U8(g_own.with);
     w.Vec({src.x, src.y, src.z}), w.Vec({front.x, front.y, front.z}), w.F32(g_fov ? *g_fov : 70.0f);
@@ -861,6 +1035,22 @@ void SendView(void* npc) {
     w.I8(Field<int8_t>(npc, kArea));
     w.U32(ca ? anim::BlockKeyOf(cueBlock) : 0), w.U32(ca ? anim::NameKey(anim::Hierarchy(ca)) : 0);
     w.F32(ca ? anim::Time(ca) : 0.0f), w.U16(ca ? anim::Flags(ca) : 0);
+    // Our own player and its cue (0.3.6.1, last: older games stop reading before it). Their copies there start each
+    // animation when ours does and run it at its speed: the backswing, held by the script at speed 0, never showed
+    void* me = FindPlayerPed(-1);
+    void* o = me ? anim::Main(Field<void*>(me, kClump)) : nullptr;
+    if (!o || !anim::Locate(anim::Hierarchy(o), block)) o = nullptr;
+    w.U32(o ? anim::BlockKeyOf(block) : 0), w.U32(o ? anim::NameKey(anim::Hierarchy(o)) : 0);
+    w.F32(o ? anim::Time(o) : 0.0f), w.F32(o ? anim::Speed(o) : 1.0f);
+    void* oc = CueAnim(Local(kOurCue), cueBlock);
+    w.U32(oc ? anim::BlockKeyOf(cueBlock) : 0), w.U32(oc ? anim::NameKey(anim::Hierarchy(oc)) : 0);
+    w.F32(oc ? anim::Time(oc) : 0.0f);
+    // the corner's cue ball: drawn now, and the struck point from its middle to its edge (-1..1)
+    auto f = [](int n) { int32_t v = Local(n); float x; memcpy(&x, &v, 4); return x; };
+    float bw = f(kSpinBall + 2), bh = f(kSpinBall + 3);
+    bool spin = NowMs() - g_own.spinMs < 200 && bw > 1.0f && bh > 1.0f;
+    w.U8(spin ? 1 : 0);
+    w.F32(spin ? (f(kSpinPoint) - f(kSpinBall)) / (bw * 0.5f) : 0.0f), w.F32(spin ? (f(kSpinPoint + 1) - f(kSpinBall + 1)) / (bh * 0.5f) : 0.0f);
     net::Net().Send(proto::CH_STATE, w);
 }
 
@@ -977,20 +1167,16 @@ void OwnerUpdate() {
     if (!Pool2() || (g_own.on && Local(kTwoPlayers) != 1)) return OwnerEnd();  // the game is over
     if (!g_own.on) {
         if (Local(kTwoPlayers) == 1) OwnerStart();
-        else if (NowMs() > g_own.askUntil) OwnerEnd();
+        else if (BetMade() || NowMs() > g_own.askUntil) OwnerEnd();
         return;
     }
     int turn = Local(kTurn);
-    if (turn != g_own.turn) {  // what it did before its turn plays nothing
-        g_own.mx = g_own.my = 0.0f, g_own.aimFrames = 0, g_own.pulling = g_own.strike = false;
-        g_own.acc = g_own.pullMax = g_own.pullY = 0.0f;
-        for (bool& p : g_own.pending) p = false;
-    }
+    if (turn != g_own.turn) TurnClean();
     g_own.turn = turn;
     if (g_own.alone) return;
     // the second player's game stands (a window minimized, a hang): its input comes every frame, and with none for 10 s
     // POOL2 would wait for its shot for good
-    if (NowMs() - g_own.inputMs > kQuietMs) return OwnerAlone(false);
+    if (NowMs() - g_own.inputMs > kQuietMs) return OwnerAlone(SILENT);
     if (turn == 1) TheirDrag();
     g_own.opponent = Local(kOpponent);
     void* npc = GetPed(g_own.opponent);
@@ -1018,14 +1204,16 @@ void Handle(uint8_t from, Reader& r) {
             JoinStart(from);
             break;
         case OP_END:
+            if (from == g_kept.from) g_kept = {};
             if (from == g_join.from) JoinEnd();
             break;
         case OP_FAIL: {
             if (from == g_expectFrom) g_expectFrom = 0xFF;
             bool away = r.U8() != 0;
-            chat::Add(Format(away ? TR("Игрок %s сейчас не за столом: сыграйте свою партию на деньги, сравнится выигрыш.",
-                                       "%s is not at the table now: play your own game for money, the winnings are compared.")
-                                  : TR("У игрока %s уже идёт партия с соперником из бара.", "%s plays the bar's player already."),
+            chat::Add(Format(away ? TR("Игрок %s сейчас не за столом. Сыграйте свою партию на деньги. Победит тот, кто выиграет больше.",
+                                       "%s is not at the table now. Play your own game for money. Whoever wins more is the winner.")
+                                  : TR("Игрок %s уже играет с соперником из бара. Сыграйте свою партию за другим столом.",
+                                       "%s is already playing against someone from the bar. Play your own game at another table."),
                              Name(from).c_str()),
                       kSystem);
             break;
@@ -1033,8 +1221,8 @@ void Handle(uint8_t from, Reader& r) {
         case OP_RESULT: {
             bool second = r.U8() != 0;
             if (!r.Ok() || from != g_join.from) return;
-            chat::Add(second ? TR("Партия: побеждаете вы.", "The game: you win.")
-                             : Format(TR("Партия: побеждает %s.", "The game: %s wins."), Name(from).c_str()),
+            chat::Add(second ? TR("Партия окончена. Вы победили.", "The game is over. You win.")
+                             : Format(TR("Партия окончена. Побеждает %s.", "The game is over. %s wins."), Name(from).c_str()),
                       kSystem);
             Settle(g_join.stake, second);
             g_join.stake = 0;
@@ -1044,20 +1232,17 @@ void Handle(uint8_t from, Reader& r) {
             int32_t stake = r.I32();
             if (r.Ok() && from == g_own.with && g_own.on && stake >= 0 && stake < g_own.stake) {  // the second player has less
                 g_own.stake = stake;
-                chat::Add(stake ? Format(TR("У игрока %s только $%d: ставка теперь такая.", "%s has only $%d: that is the stake now."),
+                chat::Add(stake ? Format(TR("У игрока %s всего $%d. Ставка снижена до этой суммы.",
+                                            "%s only has $%d. The stake is now that much."),
                                          Name(from).c_str(), stake)
-                                : Format(TR("У игрока %s нет денег: партия без ставки.", "%s has no money: the game has no stake."),
+                                : Format(TR("У игрока %s нет денег. Партия будет без ставки.", "%s has no money. The game has no stake."),
                                          Name(from).c_str()),
                           kSystem);
                 return;
             }
-            if (!r.Ok() || stake <= 0 || stake > 1000 || from != g_join.from) return;
-            g_join.stake = std::min(stake, std::max(Money(), 0));  // ours is no more than we have, and the owner is told so
-            if (g_join.stake < stake) SendStake(from, g_join.stake);
-            chat::Add(g_join.stake > 0 ? Format(TR("Ставка $%d: проигравший отдаёт её победителю.", "The stake is $%d: the loser gives it to the winner."),
-                                                g_join.stake)
-                                       : TR("У вас нет денег: партия без ставки.", "You have no money: the game has no stake."),
-                      kSystem);
+            if (!r.Ok() || stake <= 0 || stake > 1000) return;
+            if (from == g_kept.from) g_kept.stake = stake;
+            else if (from == g_join.from) JoinStake(from, stake);
             break;
         }
         case OP_VIEW:
@@ -1067,10 +1252,14 @@ void Handle(uint8_t from, Reader& r) {
             if (from == g_join.from) ReadObjects(r);
             break;
         case OP_INPUT:
-            if (from == g_own.with && g_own.on && !g_own.alone) ReadInput(r);
+            if (from != g_own.with || !g_own.on) break;
+            if (g_own.alone && g_own.quiet) OwnerBack();
+            if (!g_own.alone) ReadInput(r);
             break;
         case OP_BUSY:  // the second player's own game runs, or (1) its world went: its shots are ours
-            if (from == g_own.with && g_own.on && !g_own.alone) OwnerAlone(r.U8() == 0);
+            if (from != g_own.with || !g_own.on) break;
+            if (!g_own.alone) OwnerAlone(r.U8() == 0 ? OWN_GAME : LEFT);
+            g_own.quiet = false;
             break;
         default:
             break;
@@ -1109,8 +1298,19 @@ void Install() {
 
 void Update() {
     if (!FindPlayerPed) return;
+    // our own game stood (its window put away): that nobody was heard meanwhile is nobody's silence
+    static uint64_t last = 0;
+    uint64_t now = NowMs(), stood = last && now - last > 1000 ? now - last : 0;
+    last = now;
+    if (stood)
+        for (uint64_t* ms : {&g_join.viewMs, &g_own.inputMs, &g_kept.ms}) *ms = std::min(now, *ms + stood);
     if (g_leave.untilMs && FindPlayerPed(-1)) LeaveUpdate();  // after a session's end too
     if (!net::Net().Online() || !FindPlayerPed(-1)) return;
+    if (g_left && !OwnPool2()) {
+        g_left = false;
+        LOGI("Pool for two: our own table is left");
+    }
+    KeptUpdate();
     JoinUpdate();
     TablesUpdate();
     if (LocalVar && g_camera && OwnPool2()) {
@@ -1122,7 +1322,20 @@ void Update() {
     if (g_expectFrom != 0xFF && NowMs() >= g_expectUntil) g_expectFrom = 0xFF;
 }
 
+void DrawSpin() {
+    bool on = g_join.from != 0xFF && g_join.spin && NowMs() - g_join.viewMs < 1000;
+    g_spinShown = on;
+    if (!on) return;
+    g_join.spinShownX += (g_join.spinX - g_join.spinShownX) * 0.3f, g_join.spinShownY += (g_join.spinY - g_join.spinShownY) * 0.3f;
+    float cx, cy, r;
+    SpinPlace(cx, cy, r);
+    ui::Disc(cx, cy, r * 1.06f, 0xFF000000);
+    ui::Disc(cx, cy, r, 0xFFF2EFE4);
+    ui::Disc(cx + g_join.spinShownX * r, cy + g_join.spinShownY * r, r * 0.22f, 0xFF2A5AA0);
+}
+
 void Draw() {
+    DrawSpin();
     if (!g_atTable || !g_ourTurn) return;
     int held = -1;
     {
@@ -1138,21 +1351,22 @@ void Draw() {
         ui::Text((x0 + x1) / 2, y0 + (y1 - y0 - line) * 0.5f, label, 0.032f, 0xFFFFFFFF, ui::CENTER);
     }
     float W = ui::ScreenW(), H = ui::ScreenH();
-    ui::Text(W * 0.5f, H * 0.93f,
-             TR("Прицел: палец влево и вправо. Удар: «Удар», потом палец вниз и резко вверх. Выйти: держать.",
-                "Aim: finger left and right. Strike: \"Strike\", then the finger down and quickly up. Leave: hold."),
-             0.026f, 0xFFE1E1E1, ui::CENTER);
+    const char* how = TR("Прицел: палец влево и вправо. Удар: «Удар», потом палец вниз и резко вверх. Выход: держите «Выйти».",
+                         "Aim: finger left and right. Shoot: \"Strike\", then finger down and quickly up. Quit: hold \"Leave\".");
+    ui::Text(W * 0.5f, H * 0.93f, how, ui::Within(how, 0.026f, W * 0.94f), 0xFFE1E1E1, ui::CENTER);
 }
 
 // The world goes: our table and the game at another's with it (the PC's OnGameShutdown). The owner of a table we played
 // at is told: its POOL2 waited for our pad for good.
 void OnWorldGone() {
     if (g_join.from != 0xFF) Send(OP_BUSY, g_join.from, 1);
+    if (g_kept.from != 0xFF) Send(OP_BUSY, g_kept.from, 1);
     g_own = {};
     g_join = {};
-    g_expectFrom = 0xFF;
+    g_kept = {};
+    g_expectFrom = 0xFF, g_left = false;
     g_tables.clear();
-    g_atTable = false, g_ourTurn = false;
+    g_atTable = false, g_ourTurn = false, g_spinShown = false;
 }
 
 void Clear() {
@@ -1163,25 +1377,35 @@ void Clear() {
     }
     g_own = {};
     g_join = {};
-    g_expectFrom = 0xFF;
+    g_kept = {};
+    g_expectFrom = 0xFF, g_left = false;
     if (FindPlayerPed && !OwnPool2())
         for (auto& [id, t] : g_tables) PutTableBack(t);
     g_tables.clear();
-    g_atTable = false, g_ourTurn = false;
+    g_atTable = false, g_ourTurn = false, g_spinShown = false;
 }
 
 void OnPeerLeave(uint8_t id) {
     if (id == g_join.from) JoinEnd();
-    if (id == g_own.with && g_own.on && !g_own.alone) OwnerAlone(false);
+    if (id == g_own.with && g_own.on && !g_own.alone) OwnerAlone(LEFT);
     else if (id == g_own.with && !g_own.on) g_own = {};
+    if (id == g_own.with) g_own.quiet = false;
     if (id == g_expectFrom) g_expectFrom = 0xFF;
+    if (id == g_kept.from) g_kept = {};
     if (auto it = g_tables.find(id); it != g_tables.end()) it->second.ms = 0;  // put back by TablesUpdate
 }
 
 bool Touch(int type, int id, float x, float y) {
     if (!g_atTable) return false;
     std::lock_guard<std::mutex> lock(g_in.mutex);
+    float cx, cy, r;
+    SpinPlace(cx, cy, r);
+    auto spinTo = [&] {  // the point under the finger, within the script's circle
+        float dx = (x - cx) / r, dy = (y - cy) / r, l = std::hypot(dx, dy), k = l > kSpinLimit ? kSpinLimit / l : 1.0f;
+        g_in.spinX = dx * k, g_in.spinY = dy * k;
+    };
     if (type == 2) {  // down or moved
+        if (id == g_in.spinFinger) return spinTo(), true;
         if (id == g_in.buttonFinger || id == g_in.dragFinger) {
             if (id == g_in.dragFinger) g_in.dx += x - g_in.lastX, g_in.dy += y - g_in.lastY, g_in.lastX = x, g_in.lastY = y;
             return true;
@@ -1190,6 +1414,8 @@ bool Touch(int type, int id, float x, float y) {
         int b = g_ourTurn ? ButtonAt(x, y) : -1;
         if (b >= 0 && g_in.buttonFinger < 0) {
             g_in.buttonFinger = id, g_in.button = b;
+        } else if (g_in.spinFinger < 0 && g_spinShown && g_ourTurn && std::hypot(x - cx, y - cy) < r * 1.15f) {
+            g_in.spinFinger = id, spinTo();
         } else if (g_in.dragFinger < 0) {
             g_in.dragFinger = id, g_in.lastX = x, g_in.lastY = y;
         }
@@ -1201,6 +1427,7 @@ bool Touch(int type, int id, float x, float y) {
             g_in.buttonFinger = -1, g_in.button = -1;
         }
         if (id == g_in.dragFinger) g_in.dragFinger = -1;
+        if (id == g_in.spinFinger) g_in.spinFinger = -1;
         return true;
     }
     return true;
@@ -1213,23 +1440,28 @@ void Expect(uint8_t owner) {
 }
 
 void Forget() {
-    if (g_join.from == 0xFF) g_expectFrom = 0xFF;
+    if (g_own.with != 0xFF && !g_own.on) g_own = {};  // our bet starts our own game again
+    g_expectFrom = 0xFF;
 }
 
-bool Playing() { return g_own.on || g_join.from != 0xFF || (g_expectFrom != 0xFF && NowMs() < g_expectUntil); }
+bool Playing() {
+    return g_own.on || g_join.from != 0xFF || g_kept.from != 0xFF || (g_expectFrom != 0xFF && NowMs() < g_expectUntil);
+}
+
+bool Leaves() { return OwnPool2() && (g_left || ((g_expectFrom != 0xFF || g_kept.from != 0xFF) && !BetMade())); }
 
 bool AtOthersTable() { return g_join.from != 0xFF; }
 
 bool Ask(uint8_t partner) {
-    if (!Pool2() || Local(kTwoPlayers) == 1 || g_own.with != 0xFF) {
+    if (!Pool2() || BetMade() || g_own.with != 0xFF) {
         Send(OP_FAIL, partner, Pool2() ? 0 : 1);  // it was told a game for two starts now
         return false;
     }
     g_own = {};
     g_own.with = partner;
     g_own.askUntil = NowMs() + kAskMs;
-    chat::Add(Format(TR("%s принимает вызов. Сделайте ставку: проигравший отдаст её победителю.",
-                        "%s takes the challenge. Make your bet: the loser gives it to the winner."),
+    chat::Add(Format(TR("%s принимает вызов. Сделайте ставку. Проигравший отдаст её победителю.",
+                        "%s accepts the challenge. Place your bet. The loser pays it to the winner."),
                      Name(partner).c_str()),
               kSystem);
     LOGI("Pool for two asked of our table (%s)", Name(partner).c_str());
@@ -1238,7 +1470,9 @@ bool Ask(uint8_t partner) {
 
 bool Betting() { return g_own.with != 0xFF && !g_own.on && g_own.askUntil != 0; }
 
-bool OwnerWatched(void* script) { return g_own.with != 0xFF && !g_own.alone && script && script == Pool2(); }
+bool OwnerWatched(void* script) {
+    return ((g_own.with != 0xFF && !g_own.alone) || g_expectFrom != 0xFF || g_kept.from != 0xFF) && IsPool2(script);
+}
 
 void OwnerBefore(void* script, uint16_t op, const uint8_t* ip) { g_own.ip = ip; }
 
@@ -1247,6 +1481,16 @@ int OwnerAnswer(void* script, uint16_t op) {
     int32_t a0 = -1, a1 = -1;
     if (!ip || !game::ArgValue(script, ip, a0)) return -1;
     if (const uint8_t* next = game::NextArg(ip); op == 0x00E1 || op == 0x0737) game::ArgValue(script, next, a1);
+    // Our own table, left for the one whose bet we wait for (22.12: each had a game with its bar's player): its bet screen
+    // is told that its back button was let go, and that its accept was not
+    if (g_own.with == 0xFF) {
+        if (op != 0x0A52 || !BetScreen()) return -1;
+        if (a0 == W_GO) return 0;
+        bool now = g_kept.from != 0xFF || NowMs() + kExpectMs >= g_expectUntil + kLeaveAfterMs;
+        if (a0 != W_BACK || !now || Local(kBackHeld) != 0) return -1;
+        g_left = true;
+        return 1;
+    }
     // IS_CHAR_HOLDING_OBJECT of the opponent and its cue: our copy of the second player holds it (HandCue)
     if (op == 0x0737) return g_own.cue >= 0 && a0 == g_own.opponent && a1 == g_own.cue ? 1 : -1;
     if (!g_own.on) {
@@ -1288,6 +1532,7 @@ int OwnerAnswer(void* script, uint16_t op) {
 }
 
 void OwnerAfter(void* script, uint16_t op, const uint8_t* ip) {
+    if (op == 0x038D) return void(g_own.spinMs = NowMs());  // DRAW_SPRITE: the corner's cue ball
     if (op == 0x00BA && g_own.on && !g_own.alone && ip) {  // PRINT_BIG: the first player won (PL_08), or the second (PL_09)
         char key[9] = {};
         if (ip[0] == 0x09 || ip[0] == 0x0F) memcpy(key, ip + 1, 8);

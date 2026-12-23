@@ -38,6 +38,7 @@ void (*craneMoves)(int) = nullptr;
 void (*missionWanted)(bool, uint8_t) = nullptr;
 void (*missionTune)(uint16_t) = nullptr;
 void (*cameraTaken)() = nullptr;
+void (*credits)(bool) = nullptr;
 bool (*missionThread)(void*) = nullptr;
 bool (*joinedValet)() = nullptr;
 bool (*ownStoryStart)(void* script) = nullptr;
@@ -307,6 +308,7 @@ void After(void* script, uint16_t op, const uint8_t* ip, const std::string& text
         case 0x064F: SendFx(FX_PLAY_KILL); break;
         case 0x0650: case 0x0976: SendFx(FX_KILL); break;
         case 0x0394: if (missionTune) missionTune((uint16_t)p[0]); break;  // PLAY_MISSION_PASSED_TUNE
+        case 0x0434: case 0x0435: if (credits) credits(op == 0x0434); break;  // START_CREDITS, STOP_CREDITS
         // POINT_CAMERA_AT_CAR, _CHAR, _POINT, ATTACH_CAMERA_TO_*, SET_CAMERA_IN_FRONT_OF_CHAR and BEHIND (the PC's
         // CameraTake): doors, stunt jumps and RC toys take the camera too, but not by a mission's command
         case 0x0158: case 0x0159: case 0x0160: case 0x0679: case 0x067A: case 0x067B: case 0x067C: case 0x067D:
@@ -967,6 +969,7 @@ int8_t OnCommand(void* script, int op, Handler orig) {
     g_running = outer;
     if (std::exchange(g_noVariableOf, nullptr) == script && g_orig[0]) {
         LOGW("Script %.8s reads command %04X with no variable where it needs one: ended", (const char*)script + 0x10, op & 0x7FFF);
+        if (game::IsOutside(script)) return -1;  // features/cleo ends its thread itself
         return g_orig[0](script, 0x004E);  // TERMINATE_THIS_SCRIPT
     }
     if ((op & 0x7FFF) == 0x0248 && Field<uint8_t>(script, kIsMission) && g_params) NoteModelWait(script);  // HAS_MODEL_LOADED

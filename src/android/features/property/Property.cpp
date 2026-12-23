@@ -292,7 +292,7 @@ void Update() {
         }
         LOGI("Property %d bought by player %d: %s", k, from, applied ? "applied" : "had here already");
         if (applied)
-            chat::Add(Format(TR("Недвижимость, купленная %s, теперь есть и у вас.", "The property %s bought is yours too now."),
+            chat::Add(Format(TR("Игрок %s покупает недвижимость. Теперь она есть и у вас.", "%s buys a property. It is yours now too."),
                              s.PeerName(from).c_str()),
                       0xFFC8C8C8);
         it = g_pending.erase(it);

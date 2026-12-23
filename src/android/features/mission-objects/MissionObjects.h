@@ -7,7 +7,8 @@
 // host's mission lets its player carry can be taken up here with the game's own button (the copy liftable, not frozen):
 // the host's copy of our player takes up its crate as ours does and its mission counts it (G_OBJ_HOLD hold, put down
 // begun, released with where it was put; the host's deny drops ours). In "New Model Army" our RC Goblin over the war
-// table carries the copies of barrels and planks on a magnet (the button "Magnet", MAGNET). As the host the phone gets
+// table carries the copies of barrels and planks on a magnet (the button "Magnet", MAGNET). A wreck on the road is knocked
+// away by our own car, and the host's follows ours (OBJ_LOOSE, PUSH). As the host the phone gets
 // the others' G_OBJ_HOLD here and passes it on (story-sender owns its objects), and the others' copies' hits on its own
 // objects count only by G_OBJ_DAMAGE. Game thread.
 #include <cstdint>

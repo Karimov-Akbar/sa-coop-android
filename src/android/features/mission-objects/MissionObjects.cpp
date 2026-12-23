@@ -1,5 +1,6 @@
 #include "features/mission-objects/MissionObjects.h"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <utility>
@@ -31,16 +32,19 @@ using game::Field;
 using proto::WireQuat;
 
 enum : uint8_t { REMOVE_GONE = 0, REMOVE_BROKE = 1 };
-// the PC's flags: liftable, in the host's hands, no collision, a target, one of main.scm's own
-enum : uint8_t { OBJ_LIFTABLE = 1, OBJ_HELD_HOST = 2, OBJ_NO_COLLISION = 4, OBJ_TARGET = 8, OBJ_SCM = 16 };
+// the PC's flags: liftable, in the host's hands, no collision, a target, one of main.scm's own, one a car knocks away
+enum : uint8_t { OBJ_LIFTABLE = 1, OBJ_HELD_HOST = 2, OBJ_NO_COLLISION = 4, OBJ_TARGET = 8, OBJ_SCM = 16, OBJ_LOOSE = 32 };
 constexpr int kMatrix = 0x18, kArea = 0x4B, kModelInfos = 20000;  // CModelInfo::ms_modelInfoPtrs: 20000 pointers
 // CObject::m_nObjectFlags of this build at 0x1A4 (CObject::CanBeTargetted, CPlayerInfo::FindObjectToSteal), the PC's bits:
 // 0x2000 bIsLiftable (the game's own enter button takes it up), 0x200 bIsTargetable; its type at 0x1A0 (6 OBJECT_MISSION2:
 // out of our saves, as the PC's copies); CEntity's flags 0x28 (1 bUsesCollision, 0x80 bIsVisible)
 constexpr int kObjectFlags = 0x1A4, kObjectType = 0x1A0, kEntityFlags = 0x28, kAttachedTo = 0x150;
 constexpr uint32_t kLiftable = 0x2000, kTargetable = 0x200;
-enum : uint8_t { HOLD = 1, RELEASE = 2, HOLD_ENTER = 3, HOLD_DENY = 4, MAGNET = 5, HOLD_PUT = 6 };  // G_OBJ_HOLD
+enum : uint8_t { HOLD = 1, RELEASE = 2, HOLD_ENTER = 3, HOLD_DENY = 4, MAGNET = 5, HOLD_PUT = 6, PUSH = 7 };  // G_OBJ_HOLD
 constexpr int kIntelligence = 0x538;  // CPed::m_pIntelligence, its task manager at +8
+// CPhysical: m_vecMoveSpeed, m_vecTurnSpeed (ApplyMoveSpeed, ApplyTurnSpeed), m_fDamageIntensity and m_pDamageEntity
+// (SetDamagedPieceRecord: what hit it last, in the same frame's physics)
+constexpr int kMoveSpeed = 0x68, kTurnSpeed = 0x74, kDamage = 0x124, kDamagedBy = 0x128;
 
 void* (*GetObject)(int) = nullptr;
 void* (*FindPlayerPed)(int) = nullptr;
@@ -48,6 +52,7 @@ void (*UpdateRwMatrix)(void*) = nullptr;
 void (*UpdateRwFrame)(void*) = nullptr;
 void (*WorldRemove)(void*) = nullptr;
 void (*WorldAdd)(void*) = nullptr;
+void (*SetIsStatic)(void*, bool) = nullptr;     // CObject's
 void* (*FindActiveTask)(void*, int) = nullptr;  // CTaskManager::FindActiveTaskByType
 int (*GetPedRef)(void*) = nullptr;
 int (*GetVehicleRef)(void*) = nullptr;
@@ -68,6 +73,13 @@ struct Copy {
     bool broken = false;    // broke in the host's game
     bool adopted = false;   // this game had it already (one of main.scm's own, the host's world brought it): never deleted
     void* rides = nullptr;  // the vehicle here the copy is attached to, as the host's rides its own (Ride)
+    // OBJ_LOOSE (PushLoose, Slide); pos and rot are the host's last word then
+    bool unfrozen = false;  // our own car is near: the game's physics may knock it away
+    bool pushed = false;    // and did: ours to move until it lies still
+    uint64_t sentMs = 0, pushedMs = 0;  // its last PUSH; when it lay down here
+    uint64_t slideMs = 0;   // between two of the host's states, since then
+    Vec3 slideFrom;
+    WireQuat slideRot;
 };
 std::map<uint16_t, Copy> g_copies;
 uint16_t g_holding = 0;  // the copy our player carries (taken up with the game's enter button), 0: none
@@ -79,6 +91,13 @@ bool Alive(const Copy& c) { return c.handle >= 0 && GetObject(c.handle) == c.obj
 CVector PosOf(void* e) {
     uint8_t* m = Field<uint8_t*>(e, kMatrix);
     return m ? *(CVector*)(m + 0x30) : Field<CVector>(e, 0x08);
+}
+WireQuat RotationOf(void* e) {
+    uint8_t* m = Field<uint8_t*>(e, kMatrix);
+    return m ? vehicles::FromAxes({*(CVector*)m, *(CVector*)(m + 0x10), *(CVector*)(m + 0x20)}) : WireQuat{};
+}
+float Dist(const CVector& a, const Vec3& b) {
+    return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
 }
 void* TaskOf(void* ped, int type) {
     void* intel = ped ? Field<void*>(ped, kIntelligence) : nullptr;
@@ -93,17 +112,25 @@ bool ObjectModel(int model) {
 }
 
 // where the host has it, out of the world's lists and back (as the game moves an entity)
-void Place(Copy& c) {
+void Place(Copy& c, const Vec3& at, const WireQuat& rot) {
     uint8_t* m = Field<uint8_t*>(c.obj, kMatrix);
     if (!m) return;
     if (WorldRemove) WorldRemove(c.obj);
-    vehicles::Axes a = vehicles::ToAxes(c.rot);
+    vehicles::Axes a = vehicles::ToAxes(rot);
     *(CVector*)m = a.right, *(CVector*)(m + 0x10) = a.forward, *(CVector*)(m + 0x20) = a.up;
-    *(CVector*)(m + 0x30) = {c.pos.x, c.pos.y, c.pos.z};
+    *(CVector*)(m + 0x30) = {at.x, at.y, at.z};
     UpdateRwMatrix(c.obj);
     UpdateRwFrame(c.obj);
     if (WorldAdd) WorldAdd(c.obj);
     Field<int8_t>(c.obj, kArea) = c.area;
+}
+bool Moving(void* o) { return !(Field<uint8_t>(o, kEntityFlags) & 4); }  // CEntity::m_bIsStatic off
+// the same, lying still there (CWorld::Remove takes it off the moving list, Add puts only a moving one on it)
+void PlaceStill(Copy& c, const Vec3& at, const WireQuat& rot) {
+    if (Moving(c.obj)) SetIsStatic(c.obj, true);
+    Place(c, at, rot);
+    Field<CVector>(c.obj, kMoveSpeed) = Field<CVector>(c.obj, kTurnSpeed) = CVector{};
+    Field<float>(c.obj, kDamage) = 0.0f;  // a still one keeps its last, and a weaker hit is not recorded
 }
 
 // The copy can be taken up here while the host's object can be and nobody carries it, and locked onto where the host's
@@ -304,6 +331,78 @@ void DropMagnet() {
     LOGI("Mission object %04X: off our magnet", g_magnet);
     g_magnet = 0;
 }
+// "End of the Line" drops car wrecks on the streets, and a car at speed knocks them away (the PC's PushLoose, 20.12). The
+// copies are frozen: a wall that stopped our car dead, while the host's wreck flew off from that car's copy there. By our
+// own car a copy is let go of, so the same hit moves it here; its way goes to the host's, which lies down where ours does.
+// One that anything else moves here (a copy of another player's car) goes back to the host's word at once.
+bool OtherGames(void* e);
+void PushLoose() {
+    if (!SetIsStatic) return;
+    void* me = FindPlayerPed(-1);
+    void* car = (Field<uint8_t>(me, 0x585) & 1) ? Field<void*>(me, 0x708) : nullptr;
+    if (car && OtherGames(car)) car = nullptr;
+    CVector mine = PosOf(me);
+    for (auto& [id, c] : g_copies) {
+        if ((!(c.flags & OBJ_LOOSE) && !c.unfrozen) || !Alive(c) || c.broken) continue;
+        CVector p = PosOf(c.obj);
+        Vec3 at{p.x, p.y, p.z};
+        float away = Dist(mine, at);
+        if (c.pushed) {
+            bool over = !Moving(c.obj) || away > 150.0f;  // far away the ground under it is not loaded
+            if (!over && NowMs() - c.sentMs < 100) continue;
+            c.sentMs = NowMs();
+            c.pos = at, c.rot = RotationOf(c.obj);
+            CVector v = Field<CVector>(c.obj, kMoveSpeed), t = Field<CVector>(c.obj, kTurnSpeed);
+            Writer w(proto::G_OBJ_HOLD);
+            w.U8(PUSH);
+            w.U16(id);
+            w.Vec(c.pos);
+            c.rot.Write(w);
+            w.Vec({v.x, v.y, v.z});
+            w.Vec({t.x, t.y, t.z});
+            w.U8(Moving(c.obj));  // too far from us and still flying: the host's physics lands it
+            net::Net().Send(over ? proto::CH_RELIABLE : proto::CH_STATE, w);
+            if (!over) continue;
+            c.pushed = false, c.pushedMs = NowMs();
+            PlaceStill(c, c.pos, c.rot);
+        } else if (c.unfrozen && Moving(c.obj)) {
+            void* by = Field<void*>(c.obj, kDamagedBy);
+            if (car && !(by && OtherGames(by)) && away < 12.0f) {
+                c.pushed = true, c.sentMs = c.slideMs = 0;
+                LOGI("Mission object %04X: our car knocks it away", id);
+                continue;
+            }
+            if (!c.slideMs) PlaceStill(c, c.pos, c.rot);  // else Slide has it: the host's car pushes it, its copy touches it here
+        }
+        bool want = car && (c.flags & OBJ_LOOSE) && !c.attached && !(c.flags & OBJ_NO_COLLISION) &&
+                    away < (c.unfrozen ? 35.0f : 25.0f);
+        if (want == c.unfrozen) continue;
+        if (want) PlaceStill(c, at, RotationOf(c.obj));
+        Cmd(0x0550).I(c.handle).I(want ? 0 : 1).Run();  // FREEZE_OBJECT_POSITION
+        c.unfrozen = want;
+    }
+}
+
+// a wreck the host's game moves, between its states (ten a second: behind a fast car it jumped by 2 m)
+void SlideTo(Copy& c) {
+    CVector p = PosOf(c.obj);
+    c.slideFrom = {p.x, p.y, p.z}, c.slideRot = RotationOf(c.obj), c.slideMs = 0;
+    float far = Dist(p, c.pos);
+    float same = std::fabs(c.rot.x * c.slideRot.x + c.rot.y * c.slideRot.y + c.rot.z * c.slideRot.z + c.rot.w * c.slideRot.w);
+    if (far > 8.0f) PlaceStill(c, c.pos, c.rot);
+    else if (far > 0.01f || same < 0.9999f) c.slideMs = NowMs();
+}
+void Slide() {
+    for (auto& [id, c] : g_copies) {
+        if (!c.slideMs || !Alive(c) || c.broken) continue;
+        float t = std::min(1.0f, (NowMs() - c.slideMs) / 100.0f);
+        Vec3 at{c.slideFrom.x + (c.pos.x - c.slideFrom.x) * t, c.slideFrom.y + (c.pos.y - c.slideFrom.y) * t,
+                c.slideFrom.z + (c.pos.z - c.slideFrom.z) * t};
+        PlaceStill(c, at, vehicles::Slerp(c.slideRot, c.rot, t));
+        if (t >= 1.0f) c.slideMs = 0;
+    }
+}
+
 bool g_magnetPressed = false;  // the button "Magnet" (the UI thread sets it; read here)
 void PartnerMagnet() {
     void* toy = OurToy();
@@ -411,7 +510,7 @@ void Make(uint16_t id, Copy& c) {
     Cmd(0x0550).I(c.handle).I((c.flags & OBJ_LIFTABLE) && !c.adopted ? 0 : 1).Run();
     ApplyFlags(c);
     ApplyRide(c);
-    Place(c);
+    Place(c, c.pos, c.rot);
     if (c.adopted) LOGI("Mission object %04X (model %d) of the host found here", id, c.model);
     else LOGD("Mission object %04X (model %d) of the host made here", id, c.model);
 }
@@ -467,6 +566,8 @@ void HandleSync(uint8_t from, Reader& r) {
     ApplyFlags(c);
     if (ride) ApplyRide(c);
     if (id == g_holding || id == g_magnet) return;  // in our player's hands or on our magnet: moved here
+    bool loose = (flags & OBJ_LOOSE) && !attached && SetIsStatic;
+    if (loose && (c.pushed || NowMs() - c.pushedMs < 1500)) return;  // ours to move, or the host lacks our last word yet
     c.pos = p, c.rot = q, c.area = area;
     int host = players::HandleOf(net::Net().HostId());
     if ((flags & OBJ_HELD_HOST) && host >= 0) {  // in the host's hands: on its copy's chest, through the doors with it
@@ -483,7 +584,8 @@ void HandleSync(uint8_t from, Reader& r) {
     }
     if (!rides || !RideAlong(id, c, vehicle)) {
         StopRiding(c);
-        Place(c);
+        if (loose) SlideTo(c);
+        else Place(c, c.pos, c.rot);
     }
 }
 
@@ -518,9 +620,9 @@ void HandleRemove(uint8_t from, Reader& r) {
 // the other game's car or person, as this game's copy of it (the PC's OtherGames)
 bool OtherGames(void* e) {
     if (!e) return false;
-    if (players::CopyOf(e) >= 0) return true;  // a player's copy, or a car one drives
+    if (uint16_t id = vehicles::KnownId(e)) return !vehicles::OwnedByUs(id);  // first: CopyOf takes ours with a partner in it
+    if (players::CopyOf(e) >= 0) return true;  // a player's copy, or a car one sits in
     if (uint16_t id = peds::NetIdOf(e)) return !peds::OwnedByUs(id);
-    if (uint16_t id = vehicles::KnownId(e)) return !vehicles::OwnedByUs(id);
     return false;
 }
 void HookObjectDamage(void* obj, float damage, CVector* at, CVector* dir, void* by, int weapon) {
@@ -595,6 +697,7 @@ void Install() {
     UpdateRwFrame = game::Fn<void (*)(void*)>("_ZN7CEntity13UpdateRwFrameEv");
     WorldRemove = game::Fn<void (*)(void*)>("_ZN6CWorld6RemoveEP7CEntity");
     WorldAdd = game::Fn<void (*)(void*)>("_ZN6CWorld3AddEP7CEntity");
+    SetIsStatic = game::Fn<void (*)(void*, bool)>("_ZN7CObject11SetIsStaticEb");
     FindActiveTask = game::Fn<void* (*)(void*, int)>("_ZNK12CTaskManager20FindActiveTaskByTypeEi");
     g_modelInfos = (void**)game::Addr("_ZN10CModelInfo16ms_modelInfoPtrsE");
     g_players = (uint8_t*)game::Addr("_ZN6CWorld7PlayersE");
@@ -618,10 +721,15 @@ void Update() {
     PartnerMagnet();
     if (g_copies.empty()) return;
     for (auto& [id, c] : g_copies) {
-        if (c.handle >= 0 && !Alive(c)) c.handle = -1, c.obj = nullptr, c.held = false, c.rides = nullptr;  // the game took it: made again
+        if (c.handle >= 0 && !Alive(c)) {  // the game took it: made again
+            c.handle = -1, c.obj = nullptr, c.held = false, c.rides = nullptr;
+            c.unfrozen = c.pushed = false, c.slideMs = 0;
+        }
         if (c.handle < 0 && !c.broken) Make(id, c);
     }
     WatchHold();
+    PushLoose();  // before Slide, which lays it still: a hit of our car in this frame would go unseen
+    Slide();
 }
 
 // The world goes: the copies of the host's objects with it (the PC's OnGameStarted); the host's announce them again

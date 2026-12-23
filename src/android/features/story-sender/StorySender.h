@@ -47,6 +47,7 @@ bool MissionSending();        // our story mission, or our side job with others 
 // our story mission took the camera (host-rules: POINT_CAMERA_AT_*, ATTACH_CAMERA_*, SET_CAMERA_BEHIND/IN_FRONT_OF_CHAR):
 // a scene on the engine with the bars or the control off (the PC's g_scriptCam)
 void CameraTaken();
+void Credits(bool on);  // our story mission's START_CREDITS, STOP_CREDITS (host-rules): the partners' games roll them too
 // our story mission's CLEAR_WANTED_LEVEL or stars of its player (host-rules): the partners by us get them too
 void MissionWanted(bool clear, uint8_t stars);
 void MissionTune(uint16_t tune);

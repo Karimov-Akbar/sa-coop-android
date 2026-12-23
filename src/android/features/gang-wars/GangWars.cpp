@@ -217,7 +217,7 @@ void HandleTurf(uint8_t from, Reader& r) {
         }
         g_partnerWar.owner = from, g_partnerWar.zone = zone, g_partnerWar.sent = ReadZone(zone);
         std::string name = ZoneName(zone);
-        chat::Add(name.empty() ? Format(TR("%s начинает войну банд за район.", "%s starts a gang war for a district."), who.c_str())
+        chat::Add(name.empty() ? Format(TR("%s начинает войну банд за район.", "%s starts a gang war for a territory."), who.c_str())
                                : Format(TR("%s начинает войну банд за район %s.", "%s starts a gang war for %s."), who.c_str(), name.c_str()),
                   kSystem);
     } else if (op == TURF_ZONE) {
@@ -234,8 +234,8 @@ void HandleTurf(uint8_t from, Reader& r) {
         if (!r.Ok() || from != g_partnerWar.owner || zone != g_partnerWar.zone) return;
         std::string name = ZoneName(zone);
         if (result == TURF_WON)
-            chat::Add(name.empty() ? Format(TR("%s отбивает район у врагов.", "%s takes the district from the enemy."), who.c_str())
-                                   : Format(TR("%s отбивает у врагов район %s.", "%s takes %s from the enemy."), who.c_str(), name.c_str()),
+            chat::Add(name.empty() ? Format(TR("%s захватывает район.", "%s takes over a territory."), who.c_str())
+                                   : Format(TR("%s захватывает район %s.", "%s takes over %s."), who.c_str(), name.c_str()),
                       kSystem);
         EndPartnerWar(result == TURF_WON ? "won" : "over");
     }
@@ -277,12 +277,12 @@ void Handle(uint8_t from, Reader& r) {
         if (!fought)
             chat::Add(Format(TR("Война банд у игрока %s закончилась.", "%s's gang war is over."), who.c_str()), kSystem);
         else if (flags & WAR_DEFENCE)
-            chat::Add(name.empty() ? Format(TR("%s отбивает нападение банд на свой район.", "%s fights off a gang attack."), who.c_str())
-                                   : Format(TR("%s отбивает нападение банд на район %s.", "%s fights off a gang attack on %s."),
+            chat::Add(name.empty() ? Format(TR("%s отбивает нападение банды на свой район.", "%s fights off a gang attack."), who.c_str())
+                                   : Format(TR("%s отбивает нападение банды на район %s.", "%s fights off a gang attack on %s."),
                                             who.c_str(), name.c_str()),
                       kSystem);
         else
-            chat::Add(name.empty() ? Format(TR("%s начинает войну банд за район.", "%s starts a gang war for a district."), who.c_str())
+            chat::Add(name.empty() ? Format(TR("%s начинает войну банд за район.", "%s starts a gang war for a territory."), who.c_str())
                                    : Format(TR("%s начинает войну банд за район %s.", "%s starts a gang war for %s."), who.c_str(),
                                             name.c_str()),
                       kSystem);

@@ -640,7 +640,8 @@ bool BoardOn(void* me, void* v) {
     g_behindMs = 0;
     Unseen(me, place.hidden);
     Share(true, id, o, side, range, weapon, place.hidden, sit ? place.pose : 0);
-    chat::Add(TR("Вы на борту. «Слезть» высадит вас, «Вид» меняет камеру.", "You are aboard. \"Get off\" takes you off, \"View\" changes the camera."),
+    chat::Add(TR("Вы на борту. Нажмите кнопку с человечком, чтобы сойти. Кнопка с камерой меняет вид.",
+                 "You are on board. Press the button with the little man to leave. The camera button changes the view."),
               0xFFC8C8C8);
     LOGI("Aboard %04X at %.2f,%.2f,%.2f%s%s", id, o.x, o.y, o.z, place.hidden ? ", hidden inside" : "",
          sit ? (place.pose == 2 ? ", seated on a bench" : ", seated") : "");
@@ -664,8 +665,9 @@ bool StandOn(void* me, void* v) {
     g_ride.standing = true;
     g_behindMs = 0;
     Share(true, id, o, 0, 360.0f, weapon, false, 0);
-    chat::Add(TR("Вы держитесь за машину. Кнопка ручной стрельбы справа включает прицел, «Слезть» отпускает.",
-                 "You hold on to the vehicle. The manual aim button on the right brings up the sight, \"Get off\" lets go."),
+    chat::Add(TR("Вы держитесь за машину. Нажмите кнопку с человечком, чтобы отпустить её. Кнопка справа включает ручной прицел.",
+                 "You are holding on to the vehicle. Press the button with the little man to let go. The button on the right turns on "
+                 "manual aiming."),
               0xFFC8C8C8);
     LOGI("On vehicle %04X (model %d) where he stands: %.2f,%.2f,%.2f", id, Field<int16_t>(v, kModel), o.x, o.y, o.z);
     return true;

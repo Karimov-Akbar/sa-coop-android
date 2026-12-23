@@ -304,7 +304,8 @@ void ReadState(uint8_t from, Reader& r) {
     if (g_join.from != from) {
         JoinEnd();
         g_join.from = from;
-        chat::Add(TR("Гонка вдвоём: вы тоже соревнуетесь, место видно справа.", "A race for two: you race too, your place shows on the right."),
+        chat::Add(TR("Гонка вдвоём. Вы тоже участвуете. Ваше место показано справа.",
+                     "A race for two. You are racing too. Your place is shown on the right."),
                   kSystem);
         LOGI("Race for two at %s's race", net::Net().PeerName(from).c_str());
     }

@@ -94,9 +94,24 @@ final class GraphicsMods {
     List<Mod> list() {
         List<Mod> out = new ArrayList<>();
         for (File f : folders()) out.add(read(new Mod(f, f.getName(), false)));
-        Mod hand = read(new Mod(files, Tr.t("Из папки files", "Files folder"), true));
-        if (!hand.files.isEmpty()) out.add(hand);
+        Mod hand = read(hand());
+        if (!hand.files.isEmpty() || !hand.on) out.add(hand);  // off, its files may wait in the open folder (OpenFolder)
         return out;
+    }
+
+    private Mod hand() {
+        return new Mod(files, Tr.t("Из папки files", "From the files folder"), true);
+    }
+
+    /** how the first start with it went, in the loader's words (PlayerFiles.h). One in the folder is on while it has this file. */
+    private File mark(Mod m) {
+        return m.hand ? new File(app.coopDir, "files.on") : new File(m.dir, ".on");
+    }
+
+    /** a path under Android/data/<package> of what the row «Из папки files» turns on and off */
+    static boolean byHand(String path) {
+        String[] p = path.toLowerCase(Locale.ROOT).split("/", 3);
+        return p.length == 3 && p[0].equals("files") && FOLDERS.contains(p[1]);
     }
 
     private File[] folders() {
@@ -107,28 +122,38 @@ final class GraphicsMods {
     }
 
     /**
-     * After the game's last start: the mods it was started with for the first time and did not get to its menu or world go
-     * off, and the page says so. True then. `players`: the player closed that game, the mods are tried again.
+     * After the game's last start: what it was started with for the first time and did not get to its world goes off, and
+     * the page says so. True then. `players`: the player closed that game, the new ones are tried again.
      */
     boolean fellAtStart(boolean players) {
-        List<String> fell = new ArrayList<>();
-        for (File f : folders()) {
-            Mod m = new Mod(f, f.getName(), false);
-            try (FileInputStream in = new FileInputStream(new File(f, ".on"))) {
-                if (in.read() != 's') continue;
+        List<Mod> all = new ArrayList<>(), fell = new ArrayList<>();
+        for (File f : folders()) all.add(new Mod(f, f.getName(), false));
+        all.add(hand());
+        long crash = new File(files.getParentFile(), "aml_crashlog.txt").lastModified();
+        for (Mod m : all) {
+            File mark = mark(m);
+            int start;
+            try (FileInputStream in = new FileInputStream(mark)) {
+                start = in.read();
             } catch (IOException e) {
                 continue;  // off
             }
+            // From the menu ('m') the world may have felt it, or the player left: before Android 11 only the crash tells
+            boolean fault = !players && (start == 's' || crash > mark.lastModified());
+            if (start != 's' && (start != 'm' || !fault)) continue;
             turn(m, false);
-            if (players) turn(m, true);
-            else fell.add(m.name);
+            if (fault) fell.add(m);
+            else turn(m, true);
         }
         if (fell.isEmpty()) return false;
-        added = fell.get(0);
-        tell(fell.size() == 1
-                 ? Tr.t("Игра с модом «", "The game did not start with the mod «") + added + Tr.t("» не запустилась, поэтому он выключен.", "», so it is off.")
-                 : Tr.t("Игра с новыми модами не запустилась, поэтому они выключены. Включайте их по одному.",
-                        "The game did not start with the new mods, so they are off. Turn them on one at a time."), true);
+        added = fell.get(0).name;
+        tell(fell.size() > 1
+                 ? Tr.t("Игра с новыми модами не запустилась, поэтому они выключены. Включайте их по одному.",
+                        "The game did not start with the new mods, so they are off. Turn them on one at a time.")
+             : fell.get(0).hand
+                 ? Tr.t("Игра не запустилась с файлами из папки files, поэтому они выключены.",
+                        "The game did not start with the files from the files folder, so they are off.")
+                 : Tr.f("Игра с модом «%s» не запустилась, поэтому он выключен.", "The game did not start with the mod \"%s\", so it is off.", added), true);
         return true;
     }
 
@@ -148,7 +173,7 @@ final class GraphicsMods {
     }
 
     private Mod read(Mod m) {
-        m.on = m.hand ? app.ini.getBool("files", "replace", true) : new File(m.dir, ".on").exists();
+        m.on = m.hand ? app.ini.getBool("files", "replace", true) : mark(m).exists();
         File[] in = m.dir.listFiles(File::isDirectory);
         if (in != null)
             for (File f : in)
@@ -192,13 +217,16 @@ final class GraphicsMods {
 
     /** false: the phone's storage did not let it */
     boolean turn(Mod m, boolean on) {
+        File mark = mark(m);
         if (m.hand) {
+            //noinspection ResultOfMethodCallIgnored
+            mark.delete();  // turned on again, it has a first start again
             app.ini.setBool("files", "replace", on);
             if (!app.ini.save()) return false;
             m.on = on;
+            app.note("the files folder " + (on ? "on" : "off"));
             return true;
         }
-        File mark = new File(m.dir, ".on");
         try {
             //noinspection ResultOfMethodCallIgnored
             if (on) mark.createNewFile();
@@ -213,8 +241,8 @@ final class GraphicsMods {
     void remove(Mod m) {
         // out of the list at once, off the phone in its own time
         boolean gone = m.dir.renameTo(new File(root, "." + System.nanoTime()));
-        tell(gone ? Tr.t("Мод «", "The mod «") + m.name + Tr.t("» удалён.", "» is removed.")
-                  : Tr.t("Не получилось удалить «", "Could not remove «") + m.name + "».", !gone);
+        tell(gone ? Tr.f("Мод «%s» удалён.", "The mod \"%s\" has been removed.", m.name)
+                  : Tr.f("Не удалось удалить «%s».", "Could not remove \"%s\".", m.name), !gone);
         app.note("graphics mod " + m.name + (gone ? " removed" : " not removed"));
         app.run(() -> {
             synchronized (DISK) {
@@ -255,12 +283,12 @@ final class GraphicsMods {
             synchronized (DISK) {
                 try {
                     String name = added = copy(tree);
-                    tell(Tr.t("Мод «", "The mod «") + name + Tr.t("» добавлен и включён.", "» is added and on."), false);
+                    tell(Tr.f("Мод «%s» добавлен и включён.", "The mod \"%s\" has been added and turned on.", name), false);
                     app.note("graphics mod " + name + " added, " + (total >> 20) + " MB");
                 } catch (Exception e) {
                     clear();
                     String why = e instanceof Stop ? e.getMessage()
-                                                   : Tr.t("Не получилось скопировать мод: ", "Could not copy the mod: ") + e.getMessage();
+                                                   : Tr.t("Не удалось скопировать мод: ", "Could not copy the mod: ") + e.getMessage();
                     tell(why, !cancelled);
                     app.note("graphics mod not added: " + (e instanceof Stop ? why : e));
                 } finally {
@@ -281,8 +309,7 @@ final class GraphicsMods {
         String top = DocumentsContract.getTreeDocumentId(tree);
         List<Doc> todo = new ArrayList<>();
         for (Doc d : modFolders(cr, tree, top)) collect(cr, tree, d, 0, todo);
-        if (todo.isEmpty()) throw new Stop(Tr.t("В этой папке нет файлов игры. Выберите папку, где лежат texdb, models или data.",
-                                                "There are no game files in this folder. Choose the one where texdb, models or data are."));
+        if (todo.isEmpty()) throw new Stop(Tr.t("В этой папке нет файлов игры. Выберите папку, где лежит texdb, models или data.", "There are no game files in this folder. Choose the folder with texdb, models or data in it."));
         String name = freeName(displayName(cr, tree, top));
         copying = name;
         long all = 0;
@@ -293,8 +320,8 @@ final class GraphicsMods {
         if (!to.mkdirs()) throw new IOException(to.getName());
         long free = root.getUsableSpace();
         if (free < all + (64 << 20))
-            throw new Stop(Tr.t("Не хватает места. Мод весит ", "Not enough space. The mod is ") + weight(all)
-                           + Tr.t(", а свободно ", ", and there is ") + weight(free) + Tr.t(".", " free."));
+            throw new Stop(Tr.f("Не хватает места. Мод занимает %s, а свободно %s.", "Not enough space. The mod takes %s, but only %s is free.",
+                                weight(all), weight(free)));
         long shown = 0;
         byte[] buf = new byte[1 << 18];
         for (Doc d : todo) {
@@ -306,7 +333,7 @@ final class GraphicsMods {
                  FileOutputStream out = new FileOutputStream(f)) {
                 if (in == null) throw new FileNotFoundException(d.path);
                 for (int n; (n = in.read(buf)) > 0; ) {
-                    if (cancelled) throw new Stop(Tr.t("Копирование отменено.", "Copying cancelled."));
+                    if (cancelled) throw new Stop(Tr.t("Копирование отменено.", "Copying has been cancelled."));
                     out.write(buf, 0, n);
                     size += n;
                     done += n;
@@ -318,8 +345,8 @@ final class GraphicsMods {
             }
             if (d.size > 0 && size != d.size) throw new IOException(d.path);
             if (d.path.toLowerCase(Locale.ROOT).endsWith(".img") && !whole(f))
-                throw new Stop(Tr.t("Файл ", "The file ") + d.path + Tr.t(" повреждён. Скачайте и распакуйте мод ещё раз.",
-                                                                          " is broken. Download and unpack the mod again."));
+                throw new Stop(Tr.f("Файл %s повреждён. Скачайте и распакуйте мод ещё раз.", "The file %s is damaged. Download and unpack the mod again.",
+                                    d.path));
         }
         if (!new File(to, ".on").createNewFile() || !to.renameTo(new File(root, name))) throw new IOException(name);
         return name;
@@ -376,7 +403,7 @@ final class GraphicsMods {
     }
 
     private void collect(ContentResolver cr, Uri tree, Doc folder, int depth, List<Doc> out) throws IOException {
-        if (cancelled) throw new Stop(Tr.t("Копирование отменено.", "Copying cancelled."));
+        if (cancelled) throw new Stop(Tr.t("Копирование отменено.", "Copying has been cancelled."));
         if (folder.path.equalsIgnoreCase("data/script")) return;  // the loader leaves it: the mod needs the game's own script
         for (Doc d : children(cr, tree, folder.id)) {
             d.path = folder.path + "/" + d.path;

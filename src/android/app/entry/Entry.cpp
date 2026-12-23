@@ -13,6 +13,7 @@
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
 #include "app/patches/Patches.h"
+#include "app/patches/ScreenRate.h"
 #include "entities/ped/Peds.h"
 #include "entities/player/CopyPed.h"
 #include "entities/player/Players.h"
@@ -20,10 +21,13 @@
 #include "shared/ui/chat/Chat.h"
 #include "features/aboard/Aboard.h"
 #include "features/aml-compat/AmlCompat.h"
+#include "features/aml-compat/ModGuard.h"
 #include "features/anims/Anims.h"
 #include "features/anims/Preview.h"
 #include "features/cheats/Cheats.h"
 #include "features/cheats/MapTeleport.h"
+#include "features/cleo/Cleo.h"
+#include "features/cleo/CleoGuard.h"
 #include "features/contest/Contest.h"
 #include "features/driveby/DriveBy.h"
 #include "features/entrances/Entrances.h"
@@ -79,6 +83,7 @@
 #include "features/world-objects/WorldObjects.h"
 #include "pages/anims-menu/AnimsMenu.h"
 #include "pages/cheats-menu/CheatsMenu.h"
+#include "pages/cleo-menu/CleoMenu.h"
 #include "pages/connect-menu/ConnectMenu.h"
 #include "pages/skins-menu/SkinsMenu.h"
 #include "shared/config/Config.h"
@@ -90,6 +95,7 @@
 #include "shared/game/Script.h"
 #include "shared/lang/Lang.h"
 #include "shared/net/Session.h"
+#include "shared/platform/elf/Elf.h"
 #include "shared/platform/exits/Exits.h"
 #include "shared/platform/http/Http.h"
 #include "shared/ui/Dialogs.h"
@@ -200,7 +206,7 @@ bool ChatCommand(const std::string& text) {
         for (const anims::Emote& x : anims::kEmotes)
             if (x.id == id) e = &x;
         std::string why;
-        if (!e) chat::Add(Format(TR("Анимации с номером %s нет.", "There is no animation number %s."), arg.c_str()), 0xFFFF6464);
+        if (!e) chat::Add(Format(TR("Анимации с номером %s нет.", "There is no animation with number %s."), arg.c_str()), 0xFFFF6464);
         else if (!anims::Play(*e, why) && !why.empty()) chat::Add(why, 0xFFFF6464);
         return true;
     }
@@ -211,13 +217,15 @@ bool ChatCommand(const std::string& text) {
         bool rgb = colour.size() == 6 && colour.find_first_not_of("0123456789abcdef") == std::string::npos;
         if (!colour.empty() && !named && !rgb) {
             chat::Add(TR("Цвет метки: white, red, green, blue, yellow, RRGGBB или default.",
-                         "The mark's colour: white, red, green, blue, yellow, RRGGBB or default."), 0xFFFF6464);
+                         "Marker colour: white, red, green, blue, yellow, RRGGBB or default."), 0xFFFF6464);
             return true;
         }
         Cfg().markColour = colour;  // players::Update sends it on the change
         Cfg().Save();
-        chat::Add(colour.empty() ? std::string(TR("Ваша метка у напарника снова обычного цвета.", "Your mark has its usual colour for your partner again."))
-                                 : Format(TR("Ваша метка у напарника теперь %s.", "Your mark is %s for your partner now."), colour.c_str()),
+        chat::Add(colour.empty() ? std::string(TR("Напарник снова видит вашу метку обычным цветом.",
+                                                  "Your partner sees your marker in its usual colour again."))
+                                 : Format(TR("Напарник теперь видит вашу метку таким цветом: %s.",
+                                             "Your partner now sees your marker in this colour: %s."), colour.c_str()),
                   0xFFC8C8C8);
         return true;
     }
@@ -268,21 +276,26 @@ void NoteFrameTime(double start, double game, double ours) {
     if (!f.since) {
         auto keep = std::move(f.parts);
         f = {}, f.since = now, f.last = start, f.parts = std::move(keep);
+        patches::TakeShown(), cleo::TakeSpentMs();
         for (auto& part : f.parts) part.second = 0.0;
         return;
     }
     ++f.frames, f.gap += gap, f.game += game, f.ours += ours;
     if (now - f.since < 30000) return;
     std::sort(f.parts.begin(), f.parts.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    // The game's call comes more often than it draws (one before its limit's time draws nothing), so the drawn frames are
+    // counted at the screen (22.12: loads read as 787 fps and no line told a limit of 30 from a slow phone)
+    patches::Shown shown = patches::TakeShown();
+    double drawn = std::max(1u, shown.frames), scripts = cleo::TakeSpentMs();
     std::string top;
     for (size_t i = 0; i < f.parts.size() && i < 3; ++i)
-        top += Format("%s%s %.2f", i ? ", " : "", f.parts[i].first, f.parts[i].second / f.frames);
-    double n = f.frames;
+        top += Format("%s%s %.2f", i ? ", " : "", f.parts[i].first, f.parts[i].second / drawn);
     bool mission = net::Net().IsHost() ? storysender::MissionSending() : hostmission::Running();
-    LOGI("Frames over %.0f s: %.0f fps, %.1f ms each: ours %.2f (%s) and %.2f drawing, the game's update and drawing %.2f, "
-         "the rest %.2f; %u other players%s",
-         (now - f.since) / 1000.0, n * 1000.0 / f.gap, f.gap / n, f.ours / n, top.c_str(), f.draw / n,
-         std::max(0.0, (f.game - f.draw) / n), std::max(0.0, (f.gap - f.ours - f.game) / n),
+    LOGI("Frames over %.0f s: %.0f drawn a second (the game's limit %d), of each %.1f ms: ours %.2f (%s) and %.2f drawing, CLEO %.2f, "
+         "the game's own %.2f, the rest %.2f; handing it to the screen %.2f; %.0f calls a second; %u other players%s",
+         (now - f.since) / 1000.0, shown.frames * 1000.0 / f.gap, patches::FrameLimit(), f.gap / drawn, f.ours / drawn, top.c_str(),
+         f.draw / drawn, scripts / drawn, std::max(0.0, (f.game - f.draw - scripts) / drawn),
+         std::max(0.0, (f.gap - f.ours - f.game) / drawn), shown.ms / drawn, f.frames * 1000.0 / f.gap,
          (unsigned)net::Net().Peers().size(), mission ? ", a mission on" : "");
     f.since = 0;
 }
@@ -304,6 +317,8 @@ bool Tick(float dt) {
     TIMED(net::Net().Update());
     TIMED(patches::Update());
     TIMED(skygfx::Update());
+    TIMED(amlcompat::guard::Update());
+    TIMED(amlcompat::Update());
     TIMED(ui::RunAnswers());
     TIMED(players::SendStatus());  // "in game" and G_RESYNC before the frame's announcements
     TIMED(vehicles::Update());  // before the players and people: a copy sits in its car once the car is made
@@ -395,6 +410,7 @@ void HudDraw() {
     skinsmenu::Draw();
     animsmenu::Draw();
     cheatsmenu::Draw();
+    cleomenu::Draw();
     ui::DrawDialogs();  // over every window
     if (CoopTestDraw) CoopTestDraw();
 }
@@ -431,6 +447,7 @@ void MenuRender(void* menu) {
 // GameNative.implOnTouchStart/Move/End, on Android's UI thread
 void TouchEvent(int type, int id, int x, int y) {
     ui::NoteTouch(type, id);
+    if (type == 1) cleo::Touch(type, id, x, y, (int)ui::ScreenW(), (int)ui::ScreenH(), false);  // whoever takes the lift: no finger stays down for the scripts
     if (cheats::MapTouch(type, id, x, y)) return;  // the map's button: drawn over the pause menu, where ours are not
     // A finger put down while ours are not on the screen (ui::Shown) is the game's to its lift. What ours last drew went
     // on taking the touches at its old places under the pause menu and the map: the round buttons, the microphone, the
@@ -455,7 +472,31 @@ void TouchEvent(int type, int id, int x, int y) {
     if (connect::Touch(type, id, x, y) || chat::Touch(type, id, (float)x, (float)y) || voice::Touch(type, id, x, y)) return;
     aboard::Touch(type, id, (float)x, (float)y);  // the cabin view's look: the game keeps the touch
     driveby::Touch(type, id, (float)x, (float)y);  // the game's buttons of a passenger: ours (the game keeps the touch)
+    if (type != 1) cleo::Touch(type, id, x, y, (int)ui::ScreenW(), (int)ui::ScreenH(), ui::TouchDown());  // the scripts' points of the screen
     g_touch(type, id, x, y);
+}
+
+// The CLEO scripts of Android/data/<package>/cleo (the launcher's open folder fills it too): nothing at all without one
+void StartCleo() {
+    const char *data = aml->GetAndroidDataRootPath(), *own = aml->GetDataPath();
+    if (!data || !*data || !own || !*own) return;
+    std::string root = data, dir = root + "/cleo/", broke;
+    EnsureDirectory(Utf8ToWide(dir.substr(0, dir.size() - 1)));
+    if (!Cfg().cleo || !cleo::Any(dir)) return;
+    std::string told = cleo::guard::Start(dir, std::string(own) + "/cleo-state.bin", root + "/aml_crashlog.txt", broke);
+    cleo::mayLaunch = [] {  // the host's game plays the story, a partner's follows it
+        auto& s = net::Net();
+        if (!s.Online() || s.IsHost()) return true;
+        static uint64_t toldMs = 0;
+        if (NowMs() - toldMs > 5000) ui::Toast(TR("Миссии запускает хост.", "The host starts the missions."));
+        toldMs = NowMs();
+        return false;
+    };
+    cleo::hasMod = [](const char* name, const char* version) { return *version ? aml->HasModOfVersion(name, version) : aml->HasMod(name); };
+    cleo::onEnded = cleomenu::Ended;
+    if (!cleo::Init(dir, broke)) LOGE("CLEO: some of the game's script functions are missing, no script runs");
+    else if (!cleo::Menu().empty()) connect::onScripts = cleomenu::Open;
+    if (!told.empty()) aml->ShowToast(true, "%s", told.c_str());
 }
 
 }  // namespace
@@ -464,16 +505,21 @@ ON_MOD_LOAD() {
     std::string dir = std::string(aml->GetAndroidDataPath()) + "coop";  // Android/data/<package>/files/coop
     EnsureDirectory(Utf8ToWide(dir));
     log::Open(Utf8ToWide(dir + "/coop.log"));
+    // Put into 2.00 or 2.10 by hand: their AML is older and has no method for what is asked below (18.12: a call of null)
+    if (elf::Library game; !elf::Find("libGame.so", game)) {
+        LOGE("SA:COOP is for GTA:SA 2.11.311 (libGame.so) alone: it does nothing in this game");
+        return;
+    }
     const char* gameVersion = aml->GetAppVersionName();
     LOGI("%s %s for Android, protocol %u, game %s", COOP_NAME, COOP_VERSION_STR, kProtocolVersion,
          gameVersion ? gameVersion : "?");
-    // A new player has no coop.ini yet: the phone's language, Russian or English (16.12). The launcher makes the file first
-    // and by the same rule; this is for a game started without it.
+    // A new player has no coop.ini yet: the phone's language, English when the mod has it not. The launcher makes the file
+    // first and by the same rule; this is for a game started without it.
     if (!FileExists(Utf8ToWide(dir + "/coop.ini")))
-        if (std::string own = intents::PhoneLanguage(); !own.empty()) Cfg().english = own != "ru";
+        if (std::string own = intents::PhoneLanguage(); !own.empty()) i18n::Use(i18n::FromCode(own));
     Cfg().Load(dir);
     if (!game::Bind()) return;
-    skygfx::Install();  // before any mod's OnAllModsLoaded: SkyGFX makes its changes there
+    skygfx::Install(amlcompat::guard::TurnedOff());  // before any mod's OnAllModsLoaded: SkyGFX makes its changes there
     patches::Install();
     if (!game::radar::Install()) LOGE("the radar's traces are missing: no blips of the others");
     if (!game::overlay::Install()) LOGE("the save is not followed: the host's world would stay in our own saves");
@@ -497,7 +543,7 @@ ON_MOD_LOAD() {
         chat::AddPlayer(net::Net().PeerName(from), players::NameColour(from), text);  // in the colour of its mark
     };
     session.onOffline = [](const std::string& reason) {
-        chat::Add(reason.empty() ? TR("Вы отключились.", "You disconnected.") : reason, 0xFFFF6464);
+        chat::Add(reason.empty() ? TR("Вы вышли из совместной игры.", "You have left the co-op game.") : reason, 0xFFFF6464);
         players::Clear();
         vehicles::Clear();
         peds::Clear();
@@ -554,8 +600,8 @@ ON_MOD_LOAD() {
     };
     session.onInvite = [](const std::string& code) {
         if (host::Hosting())
-            chat::Add(Format(TR("Код приглашения: %s. Скопировать его можно в меню SA:COOP.",
-                                "Invite code: %s. You can copy it in the SA:COOP menu."), code.c_str()), 0xFFA0C8FF);
+            chat::Add(Format(TR("Код приглашения: %s. Скопировать его можно в окне SA:COOP.",
+                                "Invite code: %s. You can copy it in the SA:COOP window."), code.c_str()), 0xFFA0C8FF);
     };
     session.onPeerLeave = [](uint8_t id) {
         players::Remove(id);
@@ -622,6 +668,7 @@ ON_MOD_LOAD() {
     hostrules::missionWanted = storysender::MissionWanted;
     hostrules::missionTune = storysender::MissionTune;
     hostrules::cameraTaken = storysender::CameraTaken;
+    hostrules::credits = storysender::Credits;
     hostrules::missionThread = storysender::MissionThread;
     hostrules::noteThread = storysender::NoteMissionThread;
     hostrules::joinedValet = sidejobs::JoinedValet;
@@ -699,9 +746,11 @@ ON_MOD_LOAD() {
     pool::Install();
     pedspeech::Install();
     pool::onStart = contest::Drop;
+    pool::heldCopy = props::HeldCopy;
     contest::poolExpect = pool::Expect;
     contest::poolForget = pool::Forget;
     contest::poolPlaying = pool::Playing;
+    contest::poolLeaves = pool::Leaves;
     contest::poolAsk = pool::Ask;
     contest::poolBetting = pool::Betting;
     hostrules::tableBusy = pool::Playing;
@@ -742,6 +791,7 @@ ON_MOD_LOAD() {
     stats::Install();
     hostworld::onAsk = storysender::VarsAsked;
     hostworld::onWritten = exports::Rebase;
+    hostworld::hostGarages = garages::TakeHostNames;
     hostworld::hostSceneHere = hostscenes::HostSceneHere;
     hostworld::waitsForPartners = missionwait::CanStartNow;
     storysender::sideOwning = sidejobs::Owning;
@@ -755,6 +805,8 @@ ON_MOD_LOAD() {
         if (host::Hosting()) host::Stop();
         else net::Net().Disconnect();
         skygfx::Ran();
+        amlcompat::guard::Ran();
+        cleo::guard::Ran();
     };
     quit::onBack = connect::Close;
     quit::Install();
@@ -829,6 +881,7 @@ ON_MOD_LOAD() {
         trains::OnPeerLeave(id);
         gangwars::OnPeerResync(id);
     };
+    StartCleo();  // after story-sender: its count of the scripts' frames stays the game's alone
     bool ok = game::Hook("_Z18OS_ApplicationTickf", (void*)Tick, (void**)&g_tick);
     ok &= game::Hook("_ZN4CHud4DrawEv", (void*)HudDraw, (void**)&g_hudDraw);
     game::Hook("_ZN10MobileMenu6RenderEv", (void*)MenuRender, (void**)&g_menuRender);
@@ -838,4 +891,6 @@ ON_MOD_LOAD() {
 }
 
 // every mod's OnModLoad has run: what the mods made for 2.10 got here (features/aml-compat)
-ON_ALL_MODS_LOAD() { amlcompat::Report(); }
+ON_ALL_MODS_LOAD() {
+    if (elf::Library game; elf::Find("libGame.so", game)) amlcompat::Report();
+}

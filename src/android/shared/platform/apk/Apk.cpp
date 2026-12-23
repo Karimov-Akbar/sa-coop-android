@@ -187,9 +187,17 @@ bool PlayerHas(const char* name) {
     return has && has(name);
 }
 
-void PlayerRan() {
+bool PlayerTries() {
     void* loader = dlopen("libSACOOP_loader.so", RTLD_NOW | RTLD_NOLOAD);
-    if (auto* ran = loader ? (void (*)())dlsym(loader, "SacoopPlayerRan") : nullptr) ran();
+    auto* tries = loader ? (int (*)())dlsym(loader, "SacoopPlayerTries") : nullptr;
+    return tries && tries();
+}
+
+void PlayerGot(bool world) {
+    void* loader = dlopen("libSACOOP_loader.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!loader) return;
+    if (auto* got = (void (*)(int))dlsym(loader, "SacoopPlayerGot")) got(world);
+    else if (auto* ran = (void (*)())dlsym(loader, "SacoopPlayerRan")) ran();  // the loader of an APK up to 0.3.6, this mod its launcher's update
 }
 
 }  // namespace coop::apk

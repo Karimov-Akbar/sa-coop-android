@@ -75,12 +75,13 @@ bool NameBefore(const std::string& a, const std::string& b) {
 std::string WhyNot() {
     void* me = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
     if (!me) return TR("Игра ещё не началась.", "The game has not started yet.");
-    if (g_cutscene && *g_cutscene) return TR("Сейчас идёт катсцена.", "A cutscene is on.");
+    if (g_cutscene && *g_cutscene) return TR("Сейчас идёт катсцена.", "A cutscene is playing.");
     void* pad = GetPad ? GetPad(0) : nullptr;
-    if (pad && Field<uint16_t>(pad, 0x110)) return TR("Сейчас CJ управляет игра.", "The game controls CJ right now.");  // DisablePlayerControls
+    if (pad && Field<uint16_t>(pad, 0x110)) return TR("Сейчас игра сама управляет CJ.",
+                                                      "The game is controlling CJ right now.");  // DisablePlayerControls
     if ((Field<uint8_t>(me, 0x585) & 1) && Field<void*>(me, 0x708)) return TR("Сначала выйдите из транспорта.", "Get out of the vehicle first.");
     if (Field<float>(me, 0x6AC) <= 0.0f || !(Field<uint8_t>(me, 0x584) & 1))  // m_fHealth, bIsStanding
-        return TR("CJ должен стоять на земле.", "CJ must stand on the ground.");
+        return TR("CJ должен стоять на земле.", "CJ has to stand on the ground.");
     return std::string();
 }
 

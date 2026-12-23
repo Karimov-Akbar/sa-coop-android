@@ -40,7 +40,7 @@ void Session::Open(const std::string& host, uint16_t port) {
     m_failReason.clear();
     if (!m_client.Start(host, port)) {
         m_state = State::Failed;
-        m_failReason = TR("Не удалось запустить сеть.", "Could not start the network.");
+        m_failReason = TR("Не удалось запустить сетевую часть мода.", "Could not start the network part of the mod.");
         if (m_rejoining) m_rejoining = false, m_rejoinAt = NowMs() + 5000;  // the next attempt in 5 s, not every frame
         return;
     }
@@ -85,8 +85,8 @@ void Session::Update() {
             m_rejoinUntil = 0;
             LOGW("Rejoin gave up: %s", m_failReason.c_str());
             if (onSystem)
-                onSystem(TR("Не удалось переподключиться к хосту. Если хост создал игру заново, нужен новый код.",
-                            "Could not reconnect to the host. If the host created the game again, you need a new code."),
+                onSystem(TR("Не удалось переподключиться к хосту. Если хост создал игру заново, попросите у него новый код.",
+                            "Could not reconnect to the host. If the host has created the game again, ask for a new code."),
                          0xFFFF6464);
         } else if (NowMs() >= m_rejoinAt) {
             m_rejoining = true;
@@ -134,46 +134,42 @@ void Session::Update() {
                      : online ? TR("Соединение с сервером потеряно.", "Lost connection to the server.")
                      : m_client.NearbyMissing()
                          ? TR("Игра рядом не найдена. Подключитесь к точке доступа хоста по Wi-Fi.",
-                              "No game nearby. Connect to the host's hotspot over Wi-Fi.")
+                              "There is no game nearby. Connect to the host's hotspot over Wi-Fi.")
                      : m_client.ViaCode() && m_client.SignalFailed()
-                         ? TR("Хост не ответил: нет связи ни с одним сервером ntfy, через которые код приглашения открывает "
-                              "путь к хосту. Возможно, они недоступны в вашей сети.",
-                              "The host did not answer: none of the ntfy servers through which the invite code opens the way "
-                              "to the host can be reached. They may be blocked in your network.")
+                         ? TR("Не удалось подключиться: недоступны все серверы ntfy, через которые код приглашения находит хоста. "
+                              "Возможно, их блокирует ваша сеть.",
+                              "Could not connect: none of the ntfy servers that the invite code uses to find the host can be reached. They "
+                              "may be blocked on your network.")
                      // The host got our probes and nothing of its came here, UDP or TCP: the network between us keeps
                      // the host's packets out, which no port of the host opens (07.12.2026). The way through ZeroTier's
                      // servers (the host has a node) failed as well: its app would go no further.
                      : m_client.ViaCode() && m_client.ZtTried() && m_client.HeardByHost()
-                         ? TR("Сервер не отвечает. Хост получает ваши пакеты, а его пакеты до вас не доходят ни по UDP, ни "
-                              "по TCP, ни через серверы ZeroTier. Их не пропускает сеть между вами. Попробуйте другую сеть: "
-                              "Wi-Fi вместо мобильного интернета или наоборот.",
-                              "The server does not answer. The host gets your packets, but its packets do not reach you, by "
-                              "UDP, by TCP or through ZeroTier's servers. The network between you keeps them out. Try another "
-                              "network: Wi-Fi instead of mobile internet or the other way round.")
+                         ? TR("Сервер не отвечает. Ваши пакеты доходят до хоста, а его пакеты до вас не доходят ни по UDP, ни по TCP, ни "
+                              "через ZeroTier. Их не пропускает сеть между вами. Попробуйте другую сеть: Wi-Fi вместо мобильного интернета "
+                              "или наоборот.",
+                              "The server does not answer. Your packets reach the host, but the host's packets do not reach you over UDP, "
+                              "TCP or ZeroTier. The network between you blocks them. Try another network: Wi-Fi instead of mobile internet "
+                              "or the other way round.")
                      : m_client.ViaCode() && m_client.ZtTried()
-                         ? TR("Сервер не отвечает. Код сработал, но путь к хосту не открылся ни напрямую, ни через серверы "
-                              "ZeroTier. Поможет проброс порта на роутере хоста (UDP и TCP, по умолчанию 7788).",
-                              "The server does not answer. The code worked, but the way to the host opened neither directly "
-                              "nor through ZeroTier's servers. A port forwarded on the host's router (UDP and TCP, 7788 by "
-                              "default) will help.")
+                         ? TR("Сервер не отвечает. Код сработал, но путь к хосту не открылся ни напрямую, ни через ZeroTier. Поможет "
+                              "проброс порта на роутере хоста (UDP и TCP, обычно 7788).",
+                              "The server does not answer. The code worked, but no way to the host opened, neither directly nor through "
+                              "ZeroTier. Forwarding a port on the host's router can help (UDP and TCP, 7788 by default).")
                      // a host of an older version, with no ZeroTier node: ZeroTier of one network on both lets the code
                      // find the host through it by itself (JoinWay.h)
                      : m_client.ViaCode() && m_client.HeardByHost()
-                         ? TR("Сервер не отвечает. Хост получает ваши пакеты, а его пакеты до вас не доходят ни по UDP, ни "
-                              "по TCP. Их не пропускает сеть между вами. Поможет ZeroTier у обоих (код сам найдёт хоста через "
-                              "него) или другая сеть: Wi-Fi вместо мобильного интернета или наоборот.",
-                              "The server does not answer. The host gets your packets, but its packets do not reach you, by "
-                              "UDP or TCP. The network between you keeps them out. ZeroTier on both sides (the code finds the "
-                              "host through it by itself) or another network will help: Wi-Fi instead of mobile internet or "
-                              "the other way round.")
+                         ? TR("Сервер не отвечает. Ваши пакеты доходят до хоста, а его пакеты до вас не доходят ни по UDP, ни по TCP. Их "
+                              "не пропускает сеть между вами. Поможет ZeroTier у обоих или другая сеть: Wi-Fi вместо мобильного интернета "
+                              "или наоборот.",
+                              "The server does not answer. Your packets reach the host, but the host's packets do not reach you over UDP "
+                              "or TCP. The network between you blocks them. ZeroTier on both devices or another network can help: Wi-Fi "
+                              "instead of mobile internet or the other way round.")
                      : m_client.ViaCode()
-                         ? TR("Сервер не отвечает. Код сработал, но путь к хосту не открылся. Так бывает, когда у одного из "
-                              "вас мобильный интернет или NAT провайдера, который не пробить. Поможет ZeroTier у обоих (код "
-                              "сам найдёт хоста через него) или проброс порта на роутере хоста (UDP и TCP, по умолчанию 7788).",
-                              "The server does not answer. The code worked, but the way to the host did not open. This "
-                              "happens when one of you is on mobile internet or behind a provider's NAT that cannot be "
-                              "punched. ZeroTier on both sides (the code finds the host through it by itself) or a port "
-                              "forwarded on the host's router (UDP and TCP, 7788 by default) will help.")
+                         ? TR("Сервер не отвечает. Код сработал, но путь к хосту не открылся. Так бывает с мобильным интернетом и у "
+                              "некоторых провайдеров. Поможет ZeroTier у обоих или проброс порта на роутере хоста (UDP и TCP, обычно 7788).",
+                              "The server does not answer. The code worked, but no way to the host opened. This happens with mobile "
+                              "internet and some providers. ZeroTier on both devices or a port forwarded on the host's router (UDP and "
+                              "TCP, 7788 by default) can help.")
                          : TR("Сервер не отвечает.", "The server does not answer.");
         if (m_rejoining) {  // an attempt of the way back: the next one in 5 s while the minute lasts, no message each time
             m_rejoining = false;
@@ -225,21 +221,21 @@ void Session::HandleService(uint8_t id, Reader& r) {
             if (m_rejoining || m_rejoinUntil) LOGI("Rejoined the host");
             ForgetRejoin();
             LOGI("Вошли на сервер \"%s\" как игрок %d, хост: %d", m_serverName.c_str(), m_myId, m_hostId);
-            system(IsHost() ? TR("Сервер запущен. Вы хост.", "The server is up. You are the host.")
-                            : Format(TR("Вы подключились к серверу «%s».", "You joined the server \"%s\"."), m_serverName.c_str()));
-            if (!w.motd.empty()) system(English() && !w.motdEn.empty() ? w.motdEn : w.motd, 0xFFA0C8FF);
+            system(IsHost() ? TR("Сервер запущен. Вы хост.", "The server is running. You are the host.")
+                            : Format(TR("Вы подключились к серверу «%s».", "You have joined the server \"%s\"."), m_serverName.c_str()));
+            if (!w.motd.empty()) system(i18n::FromServer(w.motd, w.motdEn), 0xFFA0C8FF);
             // the host's rules for this game, as the PC says them
-            if (m_friendlyFire) system(TR("Урон по напарнику включён: вы можете ранить и убить друг друга.",
-                                          "Friendly fire is on: you can hurt and kill each other."));
+            if (m_friendlyFire) system(TR("Урон по напарнику включён. Вы можете ранить и убить друг друга.",
+                                          "Friendly fire is on. You can hurt and kill each other."));
             if (!m_partnerTeleport && !IsHost())
-                system(TR("Хост запретил напарникам команды /tp и /tphere.", "The host turned /tp and /tphere off for partners."));
-            if (m_sharedLife) system(TR("Общая жизнь включена: если напарник погибнет, миссия хоста провалится.",
-                                        "Shared life is on: if a partner dies, the host's mission fails."));
+                system(TR("Хост запретил напарникам команды /tp и /tphere.", "The host has turned off /tp and /tphere for partners."));
+            if (m_sharedLife) system(TR("Общая жизнь включена. Если напарник погибнет, миссия хоста провалится.",
+                                        "Shared life is on. If a partner dies, the host's mission fails."));
             if (!m_partnerCheats)
-                system(IsHost() ? TR("Чит-коды запрещены всем, и вам тоже.", "Cheat codes are off for everyone, you too.")
-                                : TR("Хост запретил чит-коды.", "The host turned cheat codes off."));
+                system(IsHost() ? TR("Чит-коды отключены у всех, и у вас тоже.", "Cheat codes are off for everyone, including you.")
+                                : TR("Хост отключил чит-коды.", "The host has turned off cheat codes."));
             if (!IsHost())
-                system(TR("Сюжетные миссии запускает хост, а вы проходите их вместе с ним.",
+                system(TR("Сюжетные миссии запускает хост, а проходите вы их вместе.",
                           "The host starts the story missions, and you play them together."));
             if (onOnline) onOnline();
             break;
@@ -247,7 +243,7 @@ void Session::HandleService(uint8_t id, Reader& r) {
         case S_REJECT:
         case S_KICKED: {
             std::string reason = r.Str(), en = r.Str();
-            if (English() && !en.empty()) reason = en;
+            reason = i18n::FromServer(reason, en);
             m_failReason = id == S_REJECT ? Format(TR("Не удалось войти: %s.", "Could not join: %s."), reason.c_str())
                            : reason.empty() ? std::string(TR("Вас выгнали с сервера.", "You were kicked from the server."))
                                             : Format(TR("Вас выгнали с сервера: %s.", "You were kicked from the server: %s."),
@@ -286,7 +282,7 @@ void Session::HandleService(uint8_t id, Reader& r) {
             if (!r.Ok()) break;
             if (from == kServerId) {
                 uint32_t argb = (rgba & 0xFF) << 24 | (rgba >> 8);  // RGBA on the wire
-                system(English() && !en.empty() ? en : text, argb);
+                system(i18n::FromServer(text, en), argb);
             } else if (onChat) {
                 onChat(from, text);
             }
