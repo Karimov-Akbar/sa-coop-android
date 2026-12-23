@@ -182,7 +182,7 @@ window. Both settings are in the launcher too, under "Picture".
 
 ### JPatch
 
-The APK carries JPatch 1.11 by RusJJ, a set of fixes for the game itself, and it is on from the start. It was made for the
+The mod comes with JPatch 1.11 by RusJJ, a set of fixes for the game itself, and it is on from the start. It was made for the
 game's version 2.10, and nearly all of it works on 2.11.311: the cars' speed at a high frame rate, the reflections, CJ's shadow,
 the sound at 44100 Hz and more. The settings that get in the way of playing together are off. You can change
 any of them in `Android/data/com.rockstargames.gtasa/configs/net.rusjj.jpatch.ini`.

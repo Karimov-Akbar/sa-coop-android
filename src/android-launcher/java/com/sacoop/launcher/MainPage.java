@@ -133,6 +133,41 @@ final class MainPage extends Page {
         return true;
     }
 
+    /** the launcher's own update in the same line, once the mod's is in: the player's tap starts it */
+    private boolean apkUpdate(Ui ui, float x, float top, float w) {
+        ApkUpdate a = app.apk;
+        String label, value = "";
+        float frac = 0;
+        int colour = Ui.SELECTED;
+        switch (a.state) {
+            case AVAILABLE:
+                label = Tr.f("Вышел APK %s", "APK %s is out", a.latest.version);
+                value = Tr.t("Обновить", "Update");
+                break;
+            case WORKING:
+            case ASKING:
+                label = Tr.t("Обновление ", "Updating to ") + a.latest.version;
+                value = sizes(a.done, a.latest.size);
+                frac = (float) a.done / a.latest.size;
+                break;
+            case FAILED:
+            case REFUSED:
+                label = Tr.t("Не удалось обновить", "Update failed");
+                value = a.state == ApkUpdate.State.FAILED ? Tr.t("Повторить", "Try again") : Tr.t("Открыть", "Open");
+                colour = Ui.ERROR;
+                break;
+            default:
+                return false;
+        }
+        ui.status(label, value, frac, x, top, w, false, colour);
+        // ASKING too: the system's question may have been closed without an answer
+        if (a.state == ApkUpdate.State.WORKING || !ui.hit(x, top - 6, w, ui.statusHeight(false) + 10)) return true;
+        app.sound("select");
+        if (a.state == ApkUpdate.State.REFUSED) app.openUrl("https://github.com/" + Releases.REPO + "/releases/latest");
+        else a.start();
+        return true;
+    }
+
     /** the PC launcher's banner over the page once the mod is updated: the game's own «mission passed» */
     private void banner(Ui ui) {
         if (app.mod.state != ModUpdate.State.DONE) return;
@@ -155,6 +190,7 @@ final class MainPage extends Page {
     private void status(Ui ui) {
         float w = 348.8f, x = 40, top = Ui.H - 95.6f - ui.statusHeight(false);
         GameData d = app.data;
+        if (d.state == GameData.State.READY && app.mod.state != ModUpdate.State.WORKING && apkUpdate(ui, x, top, w)) return;
         if ((d.state == GameData.State.READY || app.mod.state == ModUpdate.State.WORKING) && update(ui, x, top, w)) return;
         String label, value = "", page = null;
         float frac = 0;

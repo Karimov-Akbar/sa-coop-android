@@ -39,6 +39,7 @@ final class App {
     final CoopIni ini;
     final ModUpdate mod;
     final GameData data;
+    final ApkUpdate apk;
     final GraphicsMods graphics;
     final OpenFolder open;
     long bannerUntil;  // «Миссия пройдена!» of an update put in: once, till then
@@ -60,6 +61,7 @@ final class App {
         mod = new ModUpdate(this, activity.getFilesDir());  // the loader's folders (src/android-loader)
         Lobby.protocol = mod.installed.protocol;
         data = new GameData(this, activity.getFilesDir());
+        apk = new ApkUpdate(this);
         graphics = new GraphicsMods(this, files());
         open = new OpenFolder(this, files().getParentFile());
         loadSounds();
@@ -144,6 +146,7 @@ final class App {
     void close() {
         mod.close();
         data.close();
+        apk.close();
         graphics.cancel();
         open.cancel();
         sounds.release();

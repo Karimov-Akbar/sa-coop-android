@@ -83,8 +83,7 @@ PORTS = {"libSAUtils64.so": ("third_party/mods/sautils/LICENSE", "SAUtils 1.6 by
          "libGPS64.so": ("third_party/mods/gps/LICENSE", "GTA:SA GPS 1.4.2 by DK22Pac, JuniorDjjr, juicermv and RusJJ",
                          "zlib; this is an altered version"),
          "libMoreSettings64.so": ("third_party/mods/moresettings/LICENSE", "MoreSettings 1.6 by RusJJ", "MIT")}
-# the one version of JPatch whose places were gone through (docs/ARCHITECTURE.md)
-JPATCH, JPATCH_SHA256 = "libJPatch64.so", "73790a98e8f665ae9b2b8ef21bf8ff2b9831eae06832147653605322e6ce430e"
+from jpatch import JPATCH, JPATCH_SHA256  # noqa: E402
 assert len(OLD_NEEDED) == len(NEW_NEEDED)
 
 
@@ -973,6 +972,8 @@ def main():
                 if args.launcher:
                     # the open folder of mods (OpenFolder.java): a right the player gives in the phone's settings or not
                     manifest = add_permission(manifest, "android.permission.MANAGE_EXTERNAL_STORAGE")
+                    # the launcher's own update (ApkUpdate.java): the system asks the player itself
+                    manifest = add_permission(manifest, "android.permission.REQUEST_INSTALL_PACKAGES")
                     manifest = add_join_link(add_net_service(add_launcher(manifest)))
                 out.add(n, manifest)
             elif fixed:

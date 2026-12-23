@@ -10,7 +10,8 @@ the layers app > pages > widgets > features > entities > shared. A file may incl
   * another entity: the C++ counterpart of FSD's @x cross-imports between entities;
   * src/common, the code of all three binaries. src/common includes only itself;
   * the server's one header for the mod (server/app/embed/Embed.h): the phone hosts with the server linked in, where the
-    PC starts coop-server.exe.
+    PC starts coop-server.exe;
+  * the loader's one header for the mod (PortPlace.h): both put JPatch into AML's mods.
 """
 import re
 import sys
@@ -20,7 +21,7 @@ SRC = Path(__file__).resolve().parent.parent / "src"
 LAYERS = ["shared", "entities", "features", "widgets", "pages", "app"]  # bottom to top
 SLICED = {"entities", "features", "widgets", "pages"}
 INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)"', re.M)
-PUBLIC = {"server/app/embed/Embed.h"}  # another application's entry, as "server/..." from src
+PUBLIC = {"server/app/embed/Embed.h", "android-loader/shared/lib/port-place/PortPlace.h"}  # another application's entry, as "server/..." from src
 
 
 def where(rel):

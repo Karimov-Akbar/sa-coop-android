@@ -86,6 +86,11 @@ final class ModUpdate {
      * when it is not signed with this key or names anything but a file of this repository's releases.
      */
     static Mod parse(String text, PublicKey key) {
+        return parse(text, key, "mod", MOST);
+    }
+
+    /** the same for apk.list, whose line begins with "apk" (ApkUpdate) */
+    static Mod parse(String text, PublicKey key, String kind, long most) {
         String[] lines = text.split("\r?\n");
         if (key == null || lines.length < 2 || !lines[1].startsWith("sign ")) return null;
         try {
@@ -94,13 +99,13 @@ final class ModUpdate {
             s.update(lines[0].getBytes(StandardCharsets.UTF_8));
             if (!s.verify(Base64.getDecoder().decode(lines[1].substring(5).trim()))) return null;
             String[] f = lines[0].split(" ");
-            if (f.length != 7 || !f[0].equals("mod") || !f[1].matches("\\d{1,4}(\\.\\d{1,4}){1,3}")) return null;
+            if (f.length != 7 || !f[0].equals(kind) || !f[1].matches("\\d{1,4}(\\.\\d{1,4}){1,3}")) return null;
             Mod m = new Mod(f[1], Integer.parseInt(f[2]));
             m.apkLevel = Integer.parseInt(f[3]);
             m.size = Long.parseLong(f[4]);
             m.sha256 = f[5];
             m.url = f[6];
-            return m.size > 0 && m.size <= MOST && m.sha256.matches("[0-9a-f]{64}") && m.url.startsWith(Releases.ASSETS) ? m : null;
+            return m.size > 0 && m.size <= most && m.sha256.matches("[0-9a-f]{64}") && m.url.startsWith(Releases.ASSETS) ? m : null;
         } catch (GeneralSecurityException | RuntimeException e) {
             return null;
         }

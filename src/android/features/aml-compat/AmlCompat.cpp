@@ -19,6 +19,7 @@
 #include "features/aml-compat/Lookup210.h"
 #include "features/aml-compat/Map210.h"
 #include "features/aml-compat/Middle210.h"
+#include "features/aml-compat/JPatch.h"
 #include "features/aml-compat/ModGuard.h"
 #include "shared/game/Game.h"
 #include "shared/lang/Lang.h"
@@ -918,6 +919,7 @@ void Update() {
 
 void Report() {
     std::string told = guard::Tell();  // a mod turned off, one this game cannot load
+    PlaceOwnJPatch();
     std::string partly, lacks;
     Settle(false);
     Lock lock;

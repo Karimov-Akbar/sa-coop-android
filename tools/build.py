@@ -13,12 +13,15 @@ stripped libraries for the phone and the same with symbols (*.so.dbg) for readin
 """
 import argparse
 import concurrent.futures as futures
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from jpatch import JPATCH_SHA256
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -103,6 +106,10 @@ def needs_rebuild(obj: Path, dep: Path, src: Path, cmd: list) -> bool:
     return False
 
 
+# JPatch 1.11 inside libcoop.so (--jpatch): an APK without it gets it with the launcher's update of the mod
+JPATCH_CPP = "src/android/features/aml-compat/JPatch.cpp"
+
+
 def MOD_OF_OTHERS(out, sources):
     return {"out": out, "sources": sources + ["third_party/aml/mod/logger.cpp"],
             "includes": ["third_party/mods/common", "third_party/mods/sautils", "third_party/aml", "third_party/aml/mod"],
@@ -126,7 +133,8 @@ def targets():
                            + glob(f"{ZT}/node", "*.cpp") + [f"{ZT}/osdep/OSUtils.cpp"],
                 "includes": ["src", "src/android", "third_party/aml", "third_party/enet/include", f"{ZT}/include", ZT],
                 "includes_for": {"src/server/": ["src", "src/server", "third_party/enet/include", f"{ZT}/include", ZT],
-                                 f"{ZT}/": ZT_INC},
+                                 f"{ZT}/": ZT_INC,
+                                 JPATCH_CPP: ["src", "src/android", "src/android-loader", "third_party/aml"]},
                 "defines": ["-DCOOP_ANDROID"] + ENET_DEFS,
                 # libc++ is linked in and its symbols stay hidden: only AML's entry points are exported
                 # --no-undefined: a symbol of ours declared and never defined failed only at dlopen on the phone (23.11)
@@ -193,6 +201,8 @@ def build_target(name, t, debug, pool, variant=None):
         own = not src.startswith("third_party/")
         includes = next((inc for prefix, inc in t.get("includes_for", {}).items() if src.startswith(prefix)), t["includes"])
         cmd = [str(CC if is_c else CXX)] + base + [f"-I{ROOT / i}" for i in includes]
+        if src == JPATCH_CPP and t.get("jpatch"):
+            cmd.append(f'-DCOOP_JPATCH="{t["jpatch"]}"')
         cmd += (["-std=c11"] if is_c else ["-std=c++20"]) + (WARN if own else ["-w"])
         cmd += ["-MMD", "-MF", str(obj.with_suffix(".d")), "-c", str(ROOT / src), "-o", str(obj)]
         if needs_rebuild(obj, obj.with_suffix(".d"), ROOT / src, cmd):
@@ -238,6 +248,7 @@ def main():
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--clean", action="store_true")
     ap.add_argument("--with", dest="extra", help="a folder of test sources for the mod: the output goes to build/test/bin")
+    ap.add_argument("--jpatch", help="the folder with libJPatch64.so 1.11 and its LICENSE for the mod to carry (a release's)")
     args = ap.parse_args()
     if args.clean:
         shutil.rmtree(OUT, ignore_errors=True)
@@ -247,6 +258,11 @@ def main():
         print(f"NDK not found: {CXX}")
         return 1
     all_t = targets()
+    if args.jpatch:
+        folder = Path(args.jpatch).resolve()
+        if hashlib.sha256((folder / "libJPatch64.so").read_bytes()).hexdigest() != JPATCH_SHA256 or not (folder / "LICENSE").is_file():
+            sys.exit(f"not JPatch 1.11 with its LICENSE: {folder}")
+        all_t["mod"]["jpatch"] = folder.as_posix()
     if args.extra:  # its objects sit beside the others (same flags), only the libraries go elsewhere
         extra = Path(args.extra)
         all_t["mod"]["sources"] += [str(f) for f in sorted(extra.rglob("*.cpp"))]

@@ -146,6 +146,7 @@ public final class LauncherActivity extends Activity {
         app.run(() -> Lobby.sendEnd(new File(App.coopDir(this), "open_game.txt")));
         app.mod.check();
         app.data.check();
+        app.apk.check();
         screen.postDelayed(this::maybeInstall, 300);
     }
 
