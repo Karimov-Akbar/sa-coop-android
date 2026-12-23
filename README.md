@@ -113,12 +113,13 @@ Then the players can hurt and kill each other with bullets, fists, explosions, f
 harm each other. With the "Shared life" checkbox any player's death fails the host's story mission. Without it, a
 host who dies gets up next to the nearest partner a couple of seconds later and the mission goes on.
 
-### Russian and English
+### Eleven languages
 
-The SA:COOP window, the chat and the hints come in Russian and English. RU and EN at the top of the SA:COOP window
-switch the language, and each player picks their own.
+The launcher, the SA:COOP window and the hints come in English, Russian, Brazilian Portuguese, Spanish, Chinese,
+Indonesian, Polish, German, Ukrainian, Turkish and French. The mod starts in the phone's language. Change it in the
+launcher's settings or with the arrows at the top of the SA:COOP window. Each player picks their own.
 
-<p align="center"><img src="docs/images/languages.jpg" alt="The SA:COOP window on the phone with RU and EN at the top, over the game on Grove Street"></p>
+<p align="center"><img src="docs/images/languages.jpg" alt="The SA:COOP window on the phone with the language at the top, over the game on Grove Street"></p>
 
 ### Animations
 
@@ -133,8 +134,8 @@ Smoking, drinking, eating, the phone and the camera put the thing in CJ's hand.
 
 "Skins" in the SA:COOP window holds the game's ordinary people in tabs, the PC version's skin packs of other authors
 (they come inside the APK) and your own skins. Your own skin goes into
-`Android/data/com.rockstargames.gtasa/files/coop/skins` as a .dff and a .txd file of one name. Another player sees
-it if they have the same files. A skin walks its person's walk and speaks with their voice. In cutscenes and story
+`Android/data/com.rockstargames.gtasa/files/coop/skins` as a .dff and a .txd file of one name. If your phone does not
+open that folder, turn on the [mods folder](#mods-folder). Another player sees it if they have the same files. A skin walks its person's walk and speaks with their voice. In cutscenes and story
 dialogue the hero in a skin has a voice of their own, female or male by the skin, and CJ's name is heard neither in
 speech nor in subtitles. These voices come inside the APK too.
 
@@ -179,6 +180,21 @@ window. Both settings are in the launcher too, under "Picture".
 
 <p align="center"><img src="docs/images/skygfx.jpg" alt="CJ at sunset in Los Santos with SkyGFX on, police cars behind him"></p>
 
+### JPatch
+
+The APK carries JPatch 1.11 by RusJJ, a set of fixes for the game itself, and it is on from the start. It was made for the
+game's version 2.10, and nearly all of it works on 2.11.311: the cars' speed at a high frame rate, the reflections, CJ's shadow,
+the sound at 44100 Hz and more. The settings that get in the way of playing together are off. You can change
+any of them in `Android/data/com.rockstargames.gtasa/configs/net.rusjj.jpatch.ini`.
+
+The switch is in the launcher: "Settings", "Picture", "JPatch". If the game crashes in JPatch, the next start goes without it.
+Your own copy of JPatch in `mods` is taken before the one of the APK.
+
+### Frames a second
+
+The game's own settings have a "Frame Limiter" that holds 30 frames, and it is on from the factory. The mod turns it off once, and
+the game no longer turns it on by itself. If your phone gets hot, turn it on again in the game's settings: the mod leaves it then.
+
 ### Textures as on the PC
 
 In some places the phone version shows the wrong picture: white patches instead of the Sandking's stickers, cranes and
@@ -189,15 +205,50 @@ barrels full of holes, bridges without their trusses. The port shows the PC vers
 AML mods made for the game's version 2.10 (64-bit) start here too. Put the mod's 64-bit file (its name often ends in
 64) into `Android/data/com.rockstargames.gtasa/mods`. The `mods` folder appears after the game's first start. The
 game's functions and variables such a mod names come from 2.11.311, so a mod that only hooks them works. Changes a mod
-makes inside the game's code were made for 2.10 and are left out here: such a mod works in part, and a message at the
-start names it. What each mod got is written to `coop.log`. 32-bit mods do not run, and CLEO for AML has no 64-bit
-build.
+makes inside the game's code were made for 2.10. They are carried over for HeliFix, RealSkybox, PedFuncs, OnlineRadio,
+RealTrafficFix, MovingMoon, IVPickups and ExGangWars, and left out for other mods. Such a mod works in part, and a message
+at the start names it. A setting of a mod that cannot go in whole stays off. What each mod got is written to `coop.log`. 32-bit mods do not run.
+
+If the game crashed at its start because of such a mod, the mod is off at the next start: its file gets the ending
+`.off`, and a message names it. Remove that ending to try again. A mod that comes with files for the `files` folder,
+such as the SanLTD Russian translation, needs them too.
 
 Three popular mods are fitted to this version in full and come inside the APK: SAUtils, GPS and MoreSettings. If
 your `mods` folder has one of them made for 2.10, the game puts the fitted one in its place at the start, and your
 file stays there with the ending `.2.10.bak`. Players without these mods get nothing new. With GPS installed, GPS
 draws the way to your map target and your mission, and SA:COOP draws only the other routes. Their sources and
 licences are in `third_party/mods`.
+
+### CLEO scripts
+
+CLEO for Android has no 64-bit version, so the mod runs the scripts itself: those made for the phone's CLEO, for CLEOMod
+and for CLEO+. This is a first try: save your game before it.
+
+1. Put the .csa, .csi and .fxt files into `Android/data/com.rockstargames.gtasa/cleo`. If your phone does not open that
+   folder, turn on the [mods folder](#mods-folder).
+2. Scripts .csa start by themselves once the world has loaded. Scripts .csi are started from a list. Swipe down the middle
+   of the screen to open it, or tap "CLEO" at the bottom of the SA:COOP window.
+
+A script the game crashed with is off at the next start: its file gets the ending `.off`. Scripts that change the code of
+the 32-bit game or ask for its addresses do nothing here. When a script stops, a line on the screen names it and says why. Another player sees a car
+made by a script once somebody sits in it. Only the host starts missions, by a script too. Turn the scripts off in the
+launcher: "Settings", "Game", "CLEO scripts".
+
+### Mods folder
+
+Since Android 11 file managers do not open `Android/data`. So AML mods and skins can go into the folder
+`Android_unprotected` in the phone's memory:
+
+1. In the launcher open "Settings", "Game" and tap "Mods folder". The phone opens its own settings: allow the access to
+   all files and go back.
+2. The phone's memory gets the folder `Android_unprotected/data/com.rockstargames.gtasa`. Everything lies in it as in
+   `Android/data`: mods in `mods`, their settings in `configs`, their files in `files`, scripts in `cleo`, skins in
+   `files/coop/skins`.
+3. Put your files there and start the game from the launcher. It copies them into the game.
+
+A mod you take out of this folder leaves the game too. What was in `Android/data` before stays. If both folders have a
+file of one name, the game takes the one from `Android_unprotected`. The launcher does not take saves and `coop.ini` from
+it. Without the access everything works as before.
 
 ### Graphics mods
 
@@ -327,8 +378,8 @@ once) and `/blip` (the colour of your mark for the others: white, red, green, bl
 The settings are in `Android/data/com.rockstargames.gtasa/files/coop/coop.ini`. `[chat] keyboard = 0` brings back the
 phone's own keyboard, `lines` and `size` change the chat. `[voice] proximity = 2` makes a partner farther than 60 m or
 in another interior not heard at all. In `[game]`, `partner_blip = 0` hides the partner's radar mark, `name_tags = 0`
-the name over their head, `gps = 0` the road route on the radar, and `no_pause_menu = 0` lets the pause menu stop the
-world again. `[skygfx] enabled = 0` turns SkyGFX off and `filter` chooses its colours: 0 as in the phone's game, 1 as on
+what is over their head (`2` leaves only the health), `gps = 0` the road route on the radar, and `no_pause_menu = 0` lets the pause menu stop the
+world again. `[jpatch] enabled = 0` turns JPatch off, `[skygfx] enabled = 0` turns SkyGFX off and `filter` chooses its colours: 0 as in the phone's game, 1 as on
 the PS2, 2 as on the PC, 3 none. `[files] replace = 0` turns off the game files
 put right into `files`.
 
@@ -372,7 +423,7 @@ the [PC repository](https://github.com/Karimov-Akbar/sa-coop). `libAML.so` is AM
 python tools/build.py          # build/release/bin: libcoop.so (the mod) and libSACOOP_loader.so (the loader)
 python tools/fsd_check.py      # checks the dependencies between the layers
 python tools/voices_mp3.py <PC repo>/package/coop/voices <voices> <ffmpeg.exe>    # the skin voices in the phone's format
-python tools/android_patch.py GAME.apk OUT.apk --key KEY.json --aml libAML.so --mod build/release/bin/libcoop.so --skinpacks <PC repo>/package/coop/skinpacks --animpacks <PC repo>/package/coop/packs --voices <voices> --skygfx libSkyGFXMobile64.so
+python tools/android_patch.py GAME.apk OUT.apk --key KEY.json --aml libAML.so --mod build/release/bin/libcoop.so --skinpacks <PC repo>/package/coop/skinpacks --animpacks <PC repo>/package/coop/packs --voices <voices> --skygfx libSkyGFXMobile64.so --jpatch <folder with libJPatch64.so and its LICENSE>
 ```
 
 The patcher checks that the APK's `libGame.so` is the one of 2.11.311 and changes one dependency name in it (19
@@ -411,10 +462,15 @@ inside and why it is built this way is described in [docs/ARCHITECTURE.md](docs/
 - [ENet](http://enet.bespin.org) (MIT license): network transport, `third_party/enet`.
 - The core of [ZeroTier One](https://github.com/zerotier/ZeroTierOne) 1.16.2 (Mozilla Public License 2.0): the way to
   the host through ZeroTier's servers, `third_party/zerotier`. The APK carries its license in `assets/coop/licenses`.
+- The commands of CLEO scripts follow the sources of [CLEOMod](https://github.com/AndroidModLoader/GTA_CLEOMod),
+  [CLEO+](https://github.com/AndroidModLoader/GTASA_CLEOPlus) by Junior_Djjr and RusJJ, and RusJJ's CLEO add-ons
+  IntOperations, MathOperations and IniFiles (MIT licenses, `third_party/cleo`).
 - [AML, AndroidModLoader](https://github.com/RusJJ/AndroidModLoader) by RusJJ (MIT license): the mod loader the
   patcher puts into the APK, its headers in `third_party/aml`.
 - SkyGFX Mobile by RusJJ (beta 0.4): the patcher puts it into the APK as it is, and the mod fits part of it to
   2.11.311.
+- [JPatch](https://github.com/AndroidModLoader/JPatch) 1.11 by RusJJ: the patcher puts it into the APK as it is, with the author's
+  permission. The APK carries its license in `assets/coop/licenses`. The file is not in this repository.
 - The animation packs and the skin packs are the PC version's (`package/coop/packs`, `package/coop/skinpacks`), from
   other authors' mods, only the new animations and models of each:
   Salute by KOT33 ([LibertyCity](https://libertycity.net/files/gta-san-andreas/94399-salute.html)), the GTA V greeting by Alexander (Skone Modding)
@@ -444,7 +500,7 @@ inside and why it is built this way is described in [docs/ARCHITECTURE.md](docs/
 ## License
 
 The SA:COOP code is released under the MIT license (see [LICENSE](LICENSE)). ENet, AML and ZeroTier have their own
-licenses, and SkyGFX Mobile belongs to its author.
+licenses. SkyGFX Mobile and JPatch belong to their author.
 
 SA:COOP is not affiliated with Rockstar Games or Take-Two Interactive. You need your own copy of GTA San Andreas for
 Android, and the repository contains no game files.

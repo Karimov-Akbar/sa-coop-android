@@ -1,7 +1,7 @@
 #pragma once
 
 #define COOP_NAME "SA:COOP"
-#define COOP_VERSION_STR "0.3.6"  // tools/build.py gives the version resource its numbers from this
+#define COOP_VERSION_STR "0.3.6.1"  // tools/build.py gives the version resource its numbers from this
 
 #if defined(__cplusplus) && !defined(RC_INVOKED)  // the resource compiler (VersionInfo.rc) and the phone's loader in C
                                                   // read only the macros above
